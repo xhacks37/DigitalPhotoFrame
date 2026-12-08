@@ -90,8 +90,10 @@ const ROOT_ACTIONS = new Set(['add', 'delete', 'modify', 'up', 'down', 'rescan']
 function needsRoot(args) {
   // nmcli subcommands: [tool, action, ...] e.g. ['connection','add'] or ['dev','wifi','list']
   const a = args[0];
-  if (a === 'device' || a === 'conn' || a === 'connection' || a === 'general') {
-    return false; // device status / connection show are read-only
+  if (a === 'general' || a === 'device') return false; // only read-only usage here
+  if (a === 'connection' || a === 'conn') {
+    // subaction decides: show/list are read-only, add/delete/up/down/modify change state
+    return ROOT_ACTIONS.has(args[1] || '');
   }
   if (a === 'dev') {
     const second = args[1];
