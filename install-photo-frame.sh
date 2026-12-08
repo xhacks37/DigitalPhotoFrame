@@ -17,7 +17,8 @@
 #   4. Installs the config server as photo-frame.service (user: dpf / default SERVER_USER)
 #   5. Installs the Firefox kiosk service for the desktop user, pointed at
 #      https://127.0.0.1/display?d=1 (HTTPS on port 443 by default), and sets it to start with the
-#      graphical session
+#      graphical session. The kiosk runs from a dedicated Firefox profile that
+#      never restores a previous or crashed session.
 #   6. Disables/removes the legacy Xorg+feh display service
 #   7. Keeps the screen always on (xset keep-awake in the kiosk unit +
 #      logind IdleAction=ignore + GNOME power idle as a fallback)
@@ -246,6 +247,17 @@ KIOSK_HOME="$HOME_DIR/.config/systemd/user"
 
 mkdir -p "$KIOSK_HOME"
 
+# Dedicated kiosk profile: no session restore, so a crash or a killed browser
+# can never reopen tabs from a previous run — only the display URL shows.
+PROFILE_DIR="$HOME_DIR/.config/photo-frame/kiosk-profile"
+mkdir -p "$PROFILE_DIR"
+cat > "$PROFILE_DIR/user.js" << 'PREFS'
+// Photo frame kiosk profile — session restore stays off, always.
+user_pref("browser.startup.page", 1);                      // blank start (URL arg still opens the kiosk)
+user_pref("browser.sessionstore.enabled", false);          // never write a session file
+user_pref("browser.sessionstore.resume_from_crash", false); // nothing to resume after a crash
+PREFS
+
 cat > "$KIOSK_HOME/photo-frame-kiosk.service" << UNIT
 [Unit]
 Description=Photo Frame - Firefox kiosk ($KIOSK_URL)
@@ -255,7 +267,7 @@ Requires=graphical-session.target
 [Service]
 Type=simple
 ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset -dpms 2>/dev/null"
-ExecStart=$FIREFOX_BIN --kiosk --fullscreen $KIOSK_URL
+ExecStart=$FIREFOX_BIN --kiosk --fullscreen -profile "$PROFILE_DIR" $KIOSK_URL
 Restart=always
 RestartSec=5
 
@@ -374,7 +386,7 @@ $(printf '\033[1;32m')Photo Frame installed.$(printf '\033[0m')
   App files : $APP_DIR
   Data      : photos/, settings.json, current.json, displays.json and albums.json were preserved
   Server    : photo-frame.service (user: $SERVER_USER, port: $PORT)
-  Kiosk     : photo-frame-kiosk.service (user: $KIOSK_USER, URL: $KIOSK_URL)
+  Kiosk     : photo-frame-kiosk.service (user: $KIOSK_USER, URL: $KIOSK_URL, session restore off)
   Screens   : screen always on (xset keep-awake + logind IdleAction=ignore)
   Samba     : share "$SMB_SHARE" → $APP_DIR/photos (user: $SMB_USER)
               (password set during install; to change: sudo smbpasswd $SMB_USER)

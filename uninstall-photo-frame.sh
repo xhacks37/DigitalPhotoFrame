@@ -6,7 +6,8 @@
 # What it undoes (in reverse of the installer):
 #   - stops + disables photo-frame.service (config server) and removes the unit
 #   - stops photo-frame-kiosk.service for the kiosk user, removes the unit file
-#     and its graphical-session.target.wants symlink (auto-start on login)
+#     and its graphical-session.target.wants symlink (auto-start on login), plus
+#     the kiosk's dedicated Firefox profile
 #   - removes legacy photo-frame-display.service (Xorg+feh), if present
 #   - deletes the code + node_modules from /opt/photo-frame — photos/ (and,
 #     with --keep-config, the JSON config files) stay in place, so a later
@@ -101,6 +102,7 @@ if [[ -n "$HOME_DIR" && -d "$HOME_DIR" ]]; then
   su - "$KIOSK_USER" -c "systemctl --user stop photo-frame-kiosk.service" >/dev/null 2>&1 || true
   rm -f "$HOME_DIR/.config/systemd/user/photo-frame-kiosk.service"
   rm -f "$HOME_DIR/.config/systemd/user/graphical-session.target.wants/photo-frame-kiosk.service"
+  rm -rf "$HOME_DIR/.config/photo-frame"  # kiosk Firefox profile (cache only — user's own profile untouched)
   su - "$KIOSK_USER" -c "systemctl --user daemon-reload" >/dev/null 2>&1 || true
 else
   WARN "Could not resolve home for $KIOSK_USER — kiosk unit left in place; remove it by hand if found"
