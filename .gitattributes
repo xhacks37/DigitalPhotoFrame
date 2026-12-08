@@ -1,0 +1,8 @@
+# Force Unix (LF) line endings for every file, on every platform.
+# Shell scripts with CR contamination fail with cryptic "invalid option name"
+# errors; this guarantees clones are identical on Windows and Linux. text=auto
+# still normalizes stray CRLF in the index, but eol=lf keeps checkouts pure LF.
+* text=auto eol=lf
+*.sh text eol=lf
+*.js text eol=lf
+*.json text eol=lf
