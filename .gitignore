@@ -16,4 +16,7 @@ photo-frame.zip
 # Legacy Xorg+feh variant (superseded by the browser-kiosk build at root)
 photo-frame/
 
+# Auto-generated self-signed TLS material (certs/server.key never leaves the machine)
+certs/
+
 # Deploy bundle is built from src, not committed

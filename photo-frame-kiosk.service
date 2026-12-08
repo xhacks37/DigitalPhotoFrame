@@ -10,7 +10,9 @@ Environment=MOZ_WEBRENDER=0
 ExecStartPre=-/usr/bin/xset s off
 ExecStartPre=-/usr/bin/xset -dpms
 
-ExecStart=/snap/bin/firefox --kiosk "http://127.0.0.1:3737/display?d=1"
+# HTTPS on port 443 by default (self-signed cert in certs/; see tls.js and README).
+# The plain-HTTP compatibility endpoint http://127.0.0.1:3737/ still works if needed.
+ExecStart=/snap/bin/firefox --kiosk "https://127.0.0.1/display?d=1"
 
 Restart=always
 RestartSec=5

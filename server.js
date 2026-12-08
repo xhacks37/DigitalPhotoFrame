@@ -2,7 +2,10 @@
 /*
  * Digital Photo Frame — config server + browser display (kiosk)
  *
- * - Serves a config web UI (this file) at PORT (default 3737)
+ * - Serves a config web UI (this file) over HTTPS on port 443 by default
+ *   (self-signed cert auto-generated in certs/, see tls.js). A plain-HTTP
+ *   compatibility endpoint stays alive on HTTP_PORT (default 3737) so existing
+ *   kiosk URLs and bookmarks keep working.
  * - Uploads photos (auto-rotated to the correct orientation on ingest)
  * - Tracks the current photo (current.json)
  * - Tracks playback settings (settings.json: interval + rotation + folder filter)
@@ -28,7 +31,7 @@ const APP_DIR = __dirname;
 const PHOTOS_DIR = path.join(APP_DIR, 'photos');
 const CURRENT_FILE = path.join(APP_DIR, 'current.json');
 const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
-const PORT = Number(process.env.PORT || 3737);
+const PORT = Number(process.env.PORT || 443); // HTTPS by default; $PORT overrides
 const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 const MAX_UPLOAD = 25 * 1024 * 1024; // 25 MiB
 const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
@@ -690,6 +693,14 @@ app.put('/api/wifi/hotspot', (req, res) => {
 });
 
 // Simple one-shot current-photo endpoint used by framebuffer loops.
+// Self-signed TLS certificate file — lets a phone/browser download it and
+// manually trust this server (the installer also adds it to the system CA store).
+app.get('/cert.pem', (req, res) => {
+  const crt = path.join(APP_DIR, 'certs', 'server.crt');
+  if (!fs.existsSync(crt)) return res.status(404).type('text/plain').send('TLS not configured — run the server once or use the installer first');
+  res.type('application/x-pem-file').sendFile(crt);
+});
+
 app.get('/current.jpg', (req, res) => {
   const id = readCurrentId();
   if (!id) return res.status(404).type('text/plain').send('no photo set');
@@ -744,7 +755,15 @@ function broadcastLibrary() {
 }
 
 // -------------------------------------------------------------- serve
-const httpServer = http.createServer(app);
+// HTTPS with the self-signed cert when available; plain HTTP otherwise.
+// See tls.js for certificate generation and WIFI.md/README for trust notes.
+const tlsCreds = require('./tls').ensureCert();
+let httpServer;
+if (tlsCreds) {
+  httpServer = require('https').createServer({ key: fs.readFileSync(tlsCreds.key), cert: fs.readFileSync(tlsCreds.crt) }, app);
+} else {
+  httpServer = http.createServer(app);
+}
 io = new SocketIOServer(httpServer, { cors: { origin: '*' } });
 
 io.on('connection', (socket) => {
@@ -783,9 +802,32 @@ io.on('connection', (socket) => {
   socket.emit('init', { state: displayState(findDisplay(MASTER_DISPLAY_ID)), library: currentLibrary(), displayError: 'Display not found' });
 });
 
+const scheme = tlsCreds ? 'https' : 'http';
 httpServer.listen(PORT, () => {
-  console.log('Photo frame ' + PORT + ' — config UI at http://localhost:' + PORT + '/');
+  console.log('Photo frame ' + PORT + ' — config UI at ' + scheme + '://localhost:' + PORT + '/');
 });
+
+httpServer.on('error', (err) => {
+  if (err.code === 'EACCES' || err.code === 'EPERM') {
+    console.error(
+      'Cannot bind port ' + PORT + ': not permitted for user ' + process.getuid() + '.\n' +
+      'For a privileged port run the installer (its photo-frame.service grants CAP_NET_BIND_SERVICE),\n' +
+      'or: sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"\n' +
+      'Or override with PORT=<high-port>.'
+    );
+    process.exit(1);
+  }
+  console.error('Server error:', err);
+});
+
+// Compatibility: the old plain-HTTP endpoint stays alive on HTTP_PORT (default
+// 3737) so existing kiosk URLs and bookmarks keep working.
+const legacyPort = Number(process.env.HTTP_PORT || 3737);
+if (legacyPort !== PORT && process.env.PHOTOFRAME_HTTP_ONLY !== '1') {
+  http.createServer(app).listen(legacyPort, () => {
+    console.log('Legacy HTTP compatibility: http://localhost:' + legacyPort + '/');
+  });
+}
 
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));

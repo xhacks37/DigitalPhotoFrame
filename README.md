@@ -6,7 +6,7 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 
 ## How it works
 
-- **`server.js`** — the config server (port `3737`, override with `$PORT`). It serves the admin web UI at `/`, uploads photos, tracks playback state in small JSON files next to itself, and drives displays live over Socket.IO.
+- **`server.js`** — the config server. Serves HTTPS on port `443` by default (`$PORT` overrides); a plain-HTTP compatibility endpoint stays alive on `3737` (`$HTTP_PORT`) so old kiosk URLs and bookmarks keep working. It serves the admin web UI at `/`, uploads photos, tracks playback state in small JSON files next to itself, and drives displays live over Socket.IO.
 - **`public/display.html`** — the slideshow screen. Open it on any display device (`/display?d=<id>`); it syncs photo changes with the server in real time. Non-master displays hide fullscreen controls; the master (display id 1) is the kiosk screen.
 - **`public/index.html` + `app.js`** — the admin UI: upload photos, playback settings, Wi-Fi panel, display management.
 
@@ -22,10 +22,11 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 
 ```bash
 npm ci            # installs express, multer, socket.io
-npm start         # = node server.js  → http://localhost:3737/
+npm start         # = node server.js  → https://localhost/  (port 443; the browser warns about
+                  #   the self-signed cert — see below, or use http://localhost:3737/)
 ```
 
-Point a second browser window at `http://<this-machine>:3737/display?d=1` to see the slideshow, or make it kiosk-mode with the systemd unit below.
+Point a second browser window at `https://<this-machine>/display?d=1` (port 443 by default) to see the slideshow — or use `http://<this-machine>:3737/display?d=1` if you prefer plain HTTP. The installer makes it kiosk-mode with the systemd unit below.
 
 ## Installing on a frame machine (Ubuntu)
 
@@ -38,7 +39,7 @@ The installer:
 1. installs OS dependencies (nodejs, npm, firefox, unzip, rsync)
 2. unpacks the app into `/opt/photo-frame`, **preserving** `photos/` and the JSON config files on re-runs
 3. installs the config server as a systemd user service (`photo-frame.service`)
-4. installs a Firefox kiosk service that opens `http://127.0.0.1:3737/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
+4. installs a Firefox kiosk service that opens `https://127.0.0.1/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
 5. adds the Wi-Fi sudoers rule (`NOPASSWD: nmcli`) plus default hotspot settings in `wifi.json`
 6. sets up a Samba share named **photos** (see its prompt to change the default SMB password)
 
@@ -65,6 +66,23 @@ All live next to `server.js`:
 | `/api/photos` (`POST`) · `/photos/*` | upload photos / browse them read-only |
 | `/api/settings`, `/api/displays…`, `/api/folders` | playback + display management |
 | `/api/wifi/status`, `scan`, `connect`, `hotspot` | Wi-Fi panel backend — details in [`WIFI.md`](WIFI.md) |
+
+## HTTPS & the self-signed certificate
+
+On first start the server generates a self-signed **RSA-3072** certificate in `certs/`
+(valid 10 years) and serves **HTTPS on port 443**. Its SubjectAltName covers localhost,
+loopback, every local IPv4 address and the rescue-hotspot IP — so `https://<ip>/` works
+from any device on your network or joined to the hotspot.
+
+- Browsers will warn until they trust it. The installer adds the cert to the system CA
+  store; otherwise download it once from **`/cert.pem`** and import it, or just click
+  through — this server is LAN-only with no login.
+- Binding 443 as a non-root user: the installer's systemd unit grants
+  `CAP_NET_BIND_SERVICE`. For manual runs use `$PORT=<high-port>` while testing, or
+  `sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"`.
+- The plain-HTTP endpoint on 3737 is purely for compatibility (old kiosk URLs,
+  bookmarks). Set `PHOTOFRAME_HTTP_ONLY=1` to serve HTTPS only; `$PORT` and
+  `$HTTP_PORT` override both ports.
 
 ## License
 

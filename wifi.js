@@ -13,7 +13,8 @@
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
  *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, password photoframe123,
- *    IPv4 192.168.42.1/24) so you can reach http://192.168.42.1:3737/ and fix the
+ *    IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
+ *    plain http on :3737 stays available for compatibility) and fix the
  *    network settings from the web UI. When the machine is back on a real network,
  *    the AP is switched off.
  *
@@ -27,6 +28,15 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { certAvailable } = require('./tls');
+
+// Panel URL as shown in the UI/API: HTTPS on port 443 by default (self-signed
+// cert, auto-generated — see tls.js); plain HTTP otherwise.
+function panelUrl(ip) {
+  const port = Number(process.env.PORT || 443);
+  if (!certAvailable()) return `http://${ip}:${port}/`;
+  return port === 443 ? `https://${ip}/` : `https://${ip}:${port}/`;
+}
 
 const APP_DIR = __dirname;
 const WIFI_FILE = path.join(APP_DIR, 'wifi.json');
@@ -201,7 +211,7 @@ function statusSnapshot() {
   const cfg = readWifi();
   const iface = getIface();
   if (!iface) {
-    return { available: false, error: 'No Wi-Fi interface found', mode: 'offline', apSsid: cfg.ssid, apUrl: `http://${cfg.ip}:` + (process.env.PORT || 3737) };
+    return { available: false, error: 'No Wi-Fi interface found', mode: 'offline', apSsid: cfg.ssid, apUrl: panelUrl(cfg.ip) };
   }
   const apRunning = isApRunning();
   const infra = infraSsid();
@@ -214,7 +224,7 @@ function statusSnapshot() {
     apPassword: cfg.password,
     apIp: cfg.ip,
     hotspotEnabled: !!cfg.enabled,
-    apUrl: `http://${cfg.ip}:${port}/`,
+    apUrl: panelUrl(cfg.ip),
     apRunning,
     infraSsid: infra,
     privileged: !!privilegedCache,
@@ -266,7 +276,7 @@ function upHotspot(cfg) {
   // wait for the AP to actually become active on the air
   for (let i = 0; i < 16; i++) {
     awaitSleep(500);
-    if (isApRunning()) return { ok: true, url: `http://${cfg.ip}:${Number(process.env.PORT || 3737)}/` };
+    if (isApRunning()) return { ok: true, url: panelUrl(cfg.ip) };
   }
   return { ok: false, error: 'AP created but never became active (check logs: journalctl -u photo-frame)' };
 }

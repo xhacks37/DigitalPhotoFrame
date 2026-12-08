@@ -15,7 +15,7 @@
 #   3. Installs npm packages (npm ci when a lockfile is present)
 #   4. Installs the config server as photo-frame.service (user: dpf / default SERVER_USER)
 #   5. Installs the Firefox kiosk service for the desktop user, pointed at
-#      http://127.0.0.1:3737/display?d=1, and sets it to start with the
+#      https://127.0.0.1/display?d=1 (HTTPS on port 443 by default), and sets it to start with the
 #      graphical session
 #   6. Disables/removes the legacy Xorg+feh display service
 #   7. Keeps the screen always on (xset keep-awake in the kiosk unit +
@@ -55,8 +55,8 @@ fi
 
 SERVER_USER="${SERVER_USER:-dpf}"
 KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
-PORT="${PORT:-3737}"
-KIOSK_URL="${KIOSK_URL:-http://127.0.0.1:${PORT}/display?d=1}"
+PORT="${PORT:-443}"
+KIOSK_URL="${KIOSK_URL:-https://127.0.0.1:${PORT}/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
 SMB_PASSWORD="${SMB_PASSWORD:-changeme}"
 SMB_SHARE="${SMB_SHARE:-photos}"
@@ -151,7 +151,9 @@ Wants=network-online.target
 Type=simple
 User=$SERVER_USER
 Group=$SERVER_USER
-WorkingDirectory=$APP_DIR
+# Let the unprivileged service bind a privileged port (443) without running as root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 Environment=PORT=$PORT
 ExecStart=/usr/bin/node $APP_DIR/server.js
 Restart=always
@@ -174,6 +176,20 @@ fi
 systemctl daemon-reload
 systemctl enable photo-frame.service
 systemctl restart photo-frame.service
+
+# Make browsers trust the self-signed HTTPS certificate. The server generates
+# certs/server.crt on first start, so wait a moment for it.
+if command -v update-ca-certificates >/dev/null 2>&1; then
+  for _ in $(seq 1 30); do
+    [[ -f "$APP_DIR/certs/server.crt" ]] && break
+    sleep 1
+  done
+  if [[ -f "$APP_DIR/certs/server.crt" ]]; then
+    install -m 644 "$APP_DIR/certs/server.crt" /usr/local/share/ca-certificates/photo-frame-selfsigned.crt
+    update-ca-certificates --fresh >/dev/null
+    LOG "Installed self-signed cert into the system trust store (browser warnings gone for most browsers; Firefox may still need a one-time 'accept risk')"
+  fi
+fi
 
 # ----------------------------------------------------- wifi (fallback hotspot)
 LOG "Setting up WiFi management + rescue hotspot defaults"

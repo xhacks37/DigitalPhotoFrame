@@ -5,14 +5,16 @@ if it ever loses Wi-Fi.
 
 ## The idea
 
-- **Control panel → WiFi** (`/` on port 3737): scan nearby networks, enter an
+- **Control panel → WiFi** (`/` on port 443 — HTTPS by default; the old
+  `http://…:3737/` endpoint still works for compatibility): scan nearby networks, enter an
   SSID + password, click *Connect & save*. The server applies it through
   NetworkManager (`nmcli`) and verifies the machine really landed on that network.
 - **Rescue hotspot**: a watchdog runs in the config server. Whenever this machine
   has *no* Wi-Fi connection of its own, it starts broadcasting a fallback access
   point (default SSID `PhotoFrame-Setup`, password `changeme12345678`, address
   `192.168.42.1`). Join it from any phone or laptop and open the panel at
-  **http://192.168.42.1:3737/** to fix the network settings. When Wi-Fi comes
+  **https://192.168.42.1/** (port 443, self-signed certificate — your browser
+  will ask you to accept it once) to fix the network settings. When Wi-Fi comes
   back, the hotspot switches itself off.
 - The WiFi panel shows the current state live: connected SSID, or "broadcasting
   rescue hotspot" with its name/password/URL right there on screen.
@@ -44,7 +46,9 @@ shows a warning — everything else keeps working.
 
 - `enabled` — master switch for the rescue hotspot (also a checkbox in the panel)
 - `ssid` / `password` — credentials of the fallback AP (8–63 char password)
-- `ip` — IPv4 address of the AP; the panel URL becomes `http://<ip>:3737/`
+- `ip` — IPv4 address of the AP; the panel URL becomes `https://<ip>/`
+  (port 443 by default). The server's self-signed certificate covers this address,
+  so the trust prompt works there too.
 
 Change these from the panel (**Save hotspot settings**). The server recreates the
 NetworkManager connection `PhotoFrame-AP` with `autoconnect=no`, a manual IPv4
@@ -62,7 +66,7 @@ address, and WPA2-PSK, so the AP only ever starts when the watchdog wants it.
 Example: put a fresh machine on your home network from the command line:
 
 ```bash
-curl -X POST http://127.0.0.1:3737/api/wifi/connect \
+curl -k -X POST https://127.0.0.1/api/wifi/connect \
   -H 'Content-Type: application/json' \
   -d '{"ssid":"HomeNet","password":"s3cr3t!"}'
 ```
