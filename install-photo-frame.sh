@@ -168,9 +168,12 @@ Wants=network-online.target
 Type=simple
 User=$SERVER_USER
 Group=$SERVER_USER
-# Let the unprivileged service bind a privileged port (443) without running as root
+# Let the unprivileged service bind a privileged port (443) without running as root.
+# CAP_SETUID/CAP_SETGID/CAP_SETPCAP are needed by `sudo` spawned from the unit:
+# with a narrow bounding set, sudo cannot drop privileges after its setuid exec
+# and dies with EPERM ("could not restore to saved user id").
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SETPCAP
 Environment=PORT=$PORT
 ExecStart=/usr/bin/node $APP_DIR/server.js
 Restart=always
