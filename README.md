@@ -18,6 +18,44 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 - 🔁 **Kiosk mode** — systemd services keep the server running and launch the browser fullscreen with the screen always-on (see `install-photo-frame.sh`)
 - 📶 **Wi-Fi that repairs itself** — scan nearby networks, connect via NetworkManager, and if the machine ever has no Wi-Fi, it broadcasts a rescue hotspot so you can fix the network from your phone (full details: [`WIFI.md`](WIFI.md))
 
+## Organizing photos
+
+Photos arrive on the frame through the Samba share named **photos** (`\\<frame-host>\photos`,
+configured during installation) — connect from any PC or phone and drop files in wherever you like.
+The server checks `photos/` for new files every few seconds, so anything you add shows up in the
+UI and on the screen without a restart. The only requirement is that files land with a recognized image
+extension; subfolder names are completely free-form.
+
+What the server picks up:
+
+- **Recognized extensions:** JPEG (`.jpg`, `.jpeg`), PNG (`.png`), GIF (`.gif`) and WebP (`.webp`). Matching is case-insensitive, so mixed casing is fine.
+- **Everything else is ignored**, not deleted — video clips, RAW files, PDFs or a messy pile of unnamed dumps just sit there invisibly until you organize them.
+
+Suggested layout — subfolders are how the frame groups things (each one shows up in the
+admin UI's *Folder filter* dropdown):
+
+```
+photos/
+├── family/
+│   ├── birthdays/       2024-lena-6th.jpg …
+│   └── holidays/
+├── trips/
+│   └── portugal-2025/
+└── unsorted/            ← scratch pile; files here still show under "All folders"
+```
+
+How filtering decides what plays:
+
+- **"All folders"** (the default) shows every recognized image anywhere in `photos/`.
+- Picking a folder in the admin UI plays that folder **and everything below it**, so one tidy folder can hold several years at once — e.g. set the filter to `trips/portugal-2025` and only that trip's photos show.
+- Each registered display can get its **own** folder filter (e.g. dedicate a second screen to `family/birthdays`). Mirrored displays always follow the master instead — change what they show by editing the master.
+
+A few practical notes:
+
+- The admin library lists files **newest-modified first**, so recent drops sit at the top; date-prefix your folder names (`2025/`, `holidays-winter/`) to keep anything browsable.
+- Photos rotated via EXIF are fine — the kiosk browser corrects orientation on render. If a file ever shows sideways, it came from an app that writes broken orientation metadata, not the frame.
+- There's no rename-on-drop or dedupe: filenames can repeat across folders (each photo keeps its own path), so you don't have to worry about collisions when merging albums into one share.
+
 ## Quick start (manual)
 
 ```bash
