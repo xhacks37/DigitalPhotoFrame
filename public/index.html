@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Photo Frame — Control Panel</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">&#128269;</span>
+      <div><h1>Photo Frame</h1><p class="tagline">config &amp; playback</p></div>
+    </div>
+    <div class="actions">
+      <a class="btn-display" href="/display">&#x1F6FC; Browser display</a>
+      <label class="upload-btn" for="file-input">
+        <span>+ Add photos</span>
+        <input id="file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden />
+      </label>
+    </div>
+  </header>
+  <main>
+    <section class="settings-card">
+      <div class="settings-head"><h2>Playback settings</h2><span class="hint" id="settingsHint">timed loop, folder filter, rotation</span><span class="autosave" id="autoSaveState">auto-save</span></div>
+      <div class="settings-row">
+        <div class="field">
+          <label for="interval">Time between photos</label>
+          <div class="input-group"><input id="interval" type="number" min="0" max="3600" step="1" value="10" /><span class="unit">sec</span></div>
+          <small>0 = no timed loop (show current photo only)</small>
+        </div>
+        <div class="field">
+          <label for="folderSelect">Folder filter</label>
+          <select id="folderSelect">
+            <option value="">All folders</option>
+          </select>
+          <small>Plays photos inside the selected folder (and its subfolders). Select "All folders" to show everything.</small>
+        </div>
+        <div class="field">
+          <label for="rotationSelect"></div>
+        <div class="field">
+          <label for="rotationSelect">Display rotation</label>
+          <select id="rotationSelect">
+            <option value="0">Normal (0°)</option>
+            <option value="90">90° clockwise</option>
+            <option value="180">180° (upside down)</option>
+            <option value="270">270° clockwise</option>
+          </select>
+          <small>Rotates the whole display so photos are legible for any mounting.</small>
+        </div>
+      </div>
+      <div class="settings-status" id="settingsStatus"></div>
+      <p class="fineprint">Photos are auto-rotated to the correct orientation on upload, so their natural EXIF orientation is not needed here. The rotation above is a display rotation of the whole screen for an off-axis mounting.</p>
+    </section>
+    <section class="settings-card">
+      <div class="settings-head"><h2>WiFi</h2><span class="hint" id="wifiHint">change this machine's network, or keep a rescue hotspot ready</span></div>
+      <div class="wifi-statusbox">
+        <p class="wifi-line" id="wifiLine">checking…</p>
+        <div class="ap-box" id="apBox" hidden>
+          <strong>&#x1F4E1; Rescue hotspot is broadcasting</strong> — if you can't reach this machine over Wi-Fi, connect to it:
+          <ul>
+            <li>SSID: <code id="apSsidText"></code></li>
+            <li>Password: <code id="apPassText"></code></li>
+            <li>This panel is then reachable at: <a id="apUrlLink" href="#"></a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div class="field">
+          <label for="wifiNetList">Nearby networks</label>
+          <select id="wifiNetList"><option value="">scan to list…</option></select>
+          <button type="button" class="btn" id="wifiScanBtn">Scan</button>
+        </div>
+        <div class="field">
+          <label for="wifiSsid">Network (SSID)</label>
+          <input id="wifiSsid" type="text" placeholder="e.g. Home-WiFi" />
+        </div>
+        <div class="field">
+          <label for="wifiPass">Password</label>
+          <input id="wifiPass" type="password" autocomplete="off" placeholder="leave blank for an open network" />
+        </div>
+        <button type="button" class="btn primary" id="wifiConnectBtn">Connect &amp; save WiFi</button>
+      </div>
+      <div class="settings-row wifi-ap-row">
+        <div class="field field-inline">
+          <label for="apEnabled"><input type="checkbox" id="apEnabled" checked /> Fallback hotspot active when this machine has no Wi-Fi</label>
+        </div>
+        <div class="field">
+          <label for="apSsidInput">Hotspot SSID</label>
+          <input id="apSsidInput" type="text" placeholder="PhotoFrame-Setup" />
+        </div>
+        <div class="field">
+          <label for="apPassInput">Hotspot password</label>
+          <input id="apPassInput" type="password" autocomplete="off" />
+        </div>
+        <button type="button" class="btn" id="apSaveBtn">Save hotspot settings</button>
+      </div>
+      <div class="settings-status" id="wifiStatus"></div>
+      <p class="fineprint">The hotspot is a rescue network: it only starts when this machine has no Wi-Fi connection of its own, and stops as soon as Wi-Fi comes back. Change the SSID/password above before you need it — then join it from any phone or laptop to fix the WiFi here.</p>
+    </section>
+    <section class="settings-card">
+      <div class="settings-head"><h2>Displays</h2><span class="hint">independent screens with their own settings &amp; rotation — or duplicates</span></div>
+      <p class="fineprint">Each screen is opened in any browser window at <code>/display?d=N</code>. The master display (<code>d=1</code>, locked) is kept in the app; other displays either open it (free / independent) or mirror it and show the same show.</p>
+      <div id="displaysList" class="displays-list"></div>
+      <div class="settings-row">
+        <div class="field">
+          <label for="dupSelect">New display — duplicate of</label>
+          <select id="dupSelect"><option value="">Free display (default settings)</option><option value="1">Master (display 1) — mirror</option></select>
+        </div>
+        <button type="button" class="upload-btn" id="addDisplayBtn">Add display</button>
+      </div>
+      <div class="settings-status" id="displaysStatus"></div>
+    </section>
+  </main>
+  <footer class="foot"><span>Node · Express · browser kiosk display</span></footer>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+
+</body>
+</html>

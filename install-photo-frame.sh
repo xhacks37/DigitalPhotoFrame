@@ -1,0 +1,366 @@
+#!/bin/bash
+# ============================================================================
+# install-photo-frame.sh — Install the Photo Frame app on a full desktop
+# Ubuntu 26.04 (with the built-in Firefox as the screen display).
+#
+# Usage:
+#   sudo bash install-photo-frame.sh /path/to/photo-frame-src.zip
+#
+# What it does:
+#   1. Installs OS dependencies (nodejs, npm, firefox, unzip, rsync)
+#   2. Unpacks the src zip into /opt/photo-frame. Existing data is preserved:
+#      photos/, settings.json, current.json, displays.json and wifi.json are NOT
+#      overwritten. The zip is expected to contain the src files only:
+#      package.json (required), package-lock.json, server.js, public/, ...
+#   3. Installs npm packages (npm ci when a lockfile is present)
+#   4. Installs the config server as photo-frame.service (user: dpf / default SERVER_USER)
+#   5. Installs the Firefox kiosk service for the desktop user, pointed at
+#      http://127.0.0.1:3737/display?d=1, and sets it to start with the
+#      graphical session
+#   6. Disables/removes the legacy Xorg+feh display service
+#   7. Keeps the screen always on (xset keep-awake in the kiosk unit +
+#      logind IdleAction=ignore + GNOME power idle as a fallback)
+#   8. Installs Samba and exposes /opt/photo-frame/photos as the
+#      "photos" network share (user: dpf, password: changeme)
+#   9. Writes default rescue-hotspot settings (wifi.json) plus a sudoers rule
+#      letting the config server manage Wi-Fi via nmcli without a prompt. If
+#      this machine ever loses its Wi-Fi connection it starts broadcasting a
+#      fallback hotspot automatically, so you can still reach the panel and fix
+#      the network from any phone or laptop. See WIFI.md.
+#
+# Optional env overrides:
+#   SERVER_USER  user running the config server (default: dpf)
+#   KIOSK_USER   user running the kiosk          (default: SERVER_USER)
+#   PORT         config server port              (default: 3737)
+#   KIOSK_URL    URL opened by the kiosk          (default: http://127.0.0.1:<PORT>/display?d=1)
+#   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
+#   SMB_PASSWORD Samba user password              (default: changeme)
+#   SMB_SHARE    Samba share name                 (default: photos)
+#
+# The script re-execs through sudo if needed.
+# ============================================================================
+set -euo pipefail
+
+APP_DIR=/opt/photo-frame
+ZIP="${1:-}"
+
+if [[ -z "$ZIP" || ! -f "$ZIP" ]]; then
+  echo "Usage: sudo bash $0 ./photo-frame.zip" >&2
+  exit 1
+fi
+
+if [[ "$(id -u)" != "0" ]]; then
+  exec sudo bash "$0" "$ZIP"
+fi
+
+SERVER_USER="${SERVER_USER:-dpf}"
+KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
+PORT="${PORT:-3737}"
+KIOSK_URL="${KIOSK_URL:-http://127.0.0.1:${PORT}/display?d=1}"
+SMB_USER="${SMB_USER:-$SERVER_USER}"
+SMB_PASSWORD="${SMB_PASSWORD:-changeme}"
+SMB_SHARE="${SMB_SHARE:-photos}"
+
+LOG()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+WARN()  { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
+die()  { echo "ERROR: $*" >&2; exit 1; }
+
+# ----------------------------------------------------- preflight
+command -v unzip >/dev/null || true  # installed below if missing
+
+STAGE="$(mktemp -d /tmp/photo-frame-src.XXXXXX)"
+trap 'rm -rf "$STAGE"' EXIT
+
+# ----------------------------------------------------- unpack
+LOG "Unpacking $ZIP"
+unzip -q "$ZIP" -d "$STAGE"
+cd "$STAGE"
+
+# Flatten: if the zip contains a single top-level directory, that is the root.
+top_dirs=$(find . -maxdepth 1 -mindepth 1 -type d)
+top_files=$(find . -maxdepth 1 -mindepth 1 -type f)
+if [[ -n "$top_dirs" && -z "$top_files" ]]; then
+  dirs=$(echo "$top_dirs" | wc -l)
+  [[ "$dirs" -eq "1" ]] || die "zip must contain either files at the root or a single top-level directory"
+  LOG "Using top-level directory: $top_dirs"
+  cd "$top_dirs"
+fi
+
+[[ -f package.json ]] || die "no package.json found in the zip — the src files must include it"
+
+# ----------------------------------------------------- users
+for u in "$SERVER_USER" "$KIOSK_USER"; do
+  if ! id "$u" >/dev/null 2>&1; then
+    LOG "User '$u' does not exist — creating with a home directory"
+    useradd -m -s /bin/bash "$u"
+  fi
+done
+
+# ----------------------------------------------------- dependencies
+LOG "Installing system dependencies (nodejs, npm, firefox, rsync, unzip)"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y unzip rsync nodejs npm firefox x11-utils samba
+
+FIREFOX_BIN="$(command -v firefox || true)"
+if [[ -z "$FIREFOX_BIN" ]]; then
+  WARN "firefox not found in PATH — the kiosk will use /usr/bin/firefox and may fail"
+  FIREFOX_BIN=/usr/bin/firefox
+fi
+
+# ----------------------------------------------------- overlay
+LOG "Copying src files into $APP_DIR"
+SRC_DIR="$(pwd)"
+
+mkdir -p "$APP_DIR" "$APP_DIR/photos" "$APP_DIR/public"
+
+# Data files are never overwritten; src files come from the zip.
+rsync -a --exclude 'node_modules/' --exclude 'photos/' \
+  --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
+  --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
+  "$SRC_DIR/" "$APP_DIR/"
+
+[[ -f "$APP_DIR/package.json" ]] || die "package.json not present after overlay — check the zip layout"
+[[ -f "$APP_DIR/server.js" ]]  || WARN "server.js not found in zip — the app will likely not start"
+[[ -d "$APP_DIR/public" ]]      || WARN "public/ not found in zip — the web UI will not be served"
+
+chown -R "$SERVER_USER":"$SERVER_USER" "$APP_DIR"
+
+# ----------------------------------------------------- npm install
+LOG "Installing npm dependencies (as $SERVER_USER)"
+su - "$SERVER_USER" -c "
+  set -euo pipefail
+  cd '$APP_DIR'
+  rm -rf node_modules
+  if [[ -f package-lock.json ]]; then
+    npm ci --no-audit --no-fund
+  else
+    npm install --no-audit --no-fund
+  fi
+"
+
+# ----------------------------------------------------- config server service
+LOG "Installing photo-frame.service (user: $SERVER_USER, port: $PORT)"
+cat > /etc/systemd/system/photo-frame.service << UNIT
+[Unit]
+Description=Photo Frame config server (Express)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SERVER_USER
+Group=$SERVER_USER
+WorkingDirectory=$APP_DIR
+Environment=PORT=$PORT
+ExecStart=/usr/bin/node $APP_DIR/server.js
+Restart=always
+RestartSec=3
+StartLimitBurst=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# Remove the legacy Xorg+feh display unit (the kiosk replaces it).
+if [[ -f /etc/systemd/system/photo-frame-display.service ]]; then
+  LOG "Removing legacy photo-frame-display.service (Xorg+feh)"
+  systemctl disable --now photo-frame-display.service 2>/dev/null || true
+  rm -f /etc/systemd/system/photo-frame-display.service
+fi
+
+systemctl daemon-reload
+systemctl enable photo-frame.service
+systemctl restart photo-frame.service
+
+# ----------------------------------------------------- wifi (fallback hotspot)
+LOG "Setting up WiFi management + rescue hotspot defaults"
+
+# The config server runs as an ordinary user service, but changing this machine's
+# Wi-Fi needs NetworkManager access. Give it passwordless sudo for nmcli only.
+SUDOERS_FILE=/etc/sudoers.d/50-photo-frame-wifi
+cat > "$SUDOERS_FILE" << EOF
+# Photo frame: let $SERVER_USER manage Wi-Fi (NetworkManager) without a prompt.
+# Needed by the WiFi panel and the fallback-hotspot watchdog. Restrict this to
+# nmcli only — do not widen it.
+$SERVER_USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli
+EOF
+chmod 440 "$SUDOERS_FILE"
+visudo -cf "$SUDOERS_FILE" >/dev/null 2>&1 || rm -f "$SUDOERS_FILE"
+
+# Default hotspot config (never clobber an existing wifi.json).
+if [[ ! -f "$APP_DIR/wifi.json" ]]; then
+  cat > "$APP_DIR/wifi.json" << EOF
+{
+  "enabled": true,
+  "ssid": "PhotoFrame-Setup",
+  "password": "changeme12345678",
+  "ip": "192.168.42.1"
+}
+EOF
+  chown "$SERVER_USER":"$SERVER_USER" "$APP_DIR/wifi.json"
+fi
+
+# ----------------------------------------------------- kiosk unit
+LOG "Installing kiosk unit for $KIOSK_USER"
+HOME_DIR="$(getent passwd "$KIOSK_USER" | cut -d: -f6)"
+[[ -n "$HOME_DIR" && -d "$HOME_DIR" ]] || die "Cannot determine HOME for $KIOSK_USER"
+KIOSK_HOME="$HOME_DIR/.config/systemd/user"
+
+mkdir -p "$KIOSK_HOME"
+
+cat > "$KIOSK_HOME/photo-frame-kiosk.service" << UNIT
+[Unit]
+Description=Photo Frame - Firefox kiosk ($KIOSK_URL)
+After=graphical-session.target
+Requires=graphical-session.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset -dpms 2>/dev/null"
+ExecStart=$FIREFOX_BIN --kiosk --fullscreen $KIOSK_URL
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$HOME_DIR/.config"
+
+# Enable through the graphical session target (needs no running manager).
+WANTS_DIR="$KIOSK_HOME/graphical-session.target.wants"
+mkdir -p "$WANTS_DIR"
+ln -sfn "$KIOSK_HOME/photo-frame-kiosk.service" "$WANTS_DIR/photo-frame-kiosk.service"
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$KIOSK_HOME"
+
+# Start the kiosk now if a graphical session for KIOSK_USER is already active.
+if su - "$KIOSK_USER" -c "systemctl --user is-active graphical-session.target" >/dev/null 2>&1; then
+  if su - "$KIOSK_USER" -c "systemctl --user start photo-frame-kiosk.service" 2>/dev/null; then
+    LOG "Kiosk service started"
+  else
+    WARN "Kiosk could not be started now; it will start with the next graphical session."
+  fi
+else
+  LOG "No active graphical session for $KIOSK_USER; the kiosk will start when it logs in."
+fi
+
+# ----------------------------------------------------- keep screen on
+LOG "Keeping the screen always on"
+
+# logind: never act on idle (no blanking/sleep/shutdown after idle). The
+# drop-in takes effect on the next boot; restarting systemd-logind would
+# drop active sessions, so it is left to the operator.
+mkdir -p /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/photo-frame.conf << 'EOF'
+[Login]
+IdleAction=ignore
+EOF
+
+# GNOME settings daemon idle timeout, best-effort (no session required):
+su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-timeout-ac 0' >/dev/null 2>&1 \
+  && LOG "GNOME power idle timeout set to 0 for $KIOSK_USER" \
+  || WARN "Could not set GNOME power idle now (no active session); set it later with: gsettings set org.gnome.settings-daemon.plugins.power sleep-timeout-ac 0"
+
+# Additional GNOME settings (best-effort):
+su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0' >/dev/null 2>&1 \
+  && LOG "GNOME screen blanking (AC) disabled for $KIOSK_USER" \
+  || WARN "Could not disable screen blanking (AC) now (no active session)"
+su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0' >/dev/null 2>&1 \
+  && LOG "GNOME screen blanking (battery) disabled for $KIOSK_USER" \
+  || WARN "Could not disable screen blanking (battery) now (no active session)"
+su - "$KIOSK_USER" -c 'gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false' >/dev/null 2>&1 \
+  && LOG "GNOME on-screen keyboard disabled for $KIOSK_USER" \
+  || WARN "Could not disable on-screen keyboard now (no active session)"
+
+# Kiosk unit also runs xset -s 0/-dpms keep-awake (see ExecStartPre above).
+
+# ----------------------------------------------------- samba share
+LOG "Configuring Samba share '$SMB_SHARE' → $APP_DIR/photos"
+
+# Remove any existing block for this share name, then append a clean one.
+TMP_CONF="$(mktemp)"
+awk -v share="$SMB_SHARE" '
+  /^[[:space:]]*\[/ { in_block = (tolower($1) == "[" tolower(share) "]") }
+  !in_block { print }
+' /etc/samba/smb.conf > "$TMP_CONF"
+cp "$TMP_CONF" /etc/samba/smb.conf
+rm -f "$TMP_CONF"
+
+cat >> /etc/samba/smb.conf << EOF
+[$SMB_SHARE]
+   path = $APP_DIR/photos
+   available = yes
+   browsable = yes
+   writable = yes
+   valid users = $SMB_USER
+   force user = $SMB_USER
+   force create mode = 0644
+   force directory mode = 0755
+EOF
+
+if testparm -s >/dev/null 2>&1; then
+  LOG "smb.conf validated"
+else
+  WARN "Samba configuration check failed (testparm) — the share may not work"
+fi
+
+# Set the Samba password (add if the user does not exist yet)
+if pdbedit -L 2>/dev/null | awk '{print $1}' | grep -qx "$SMB_USER"; then
+  LOG "Setting Samba password for existing user $SMB_USER"
+  printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd "$SMB_USER" >/dev/null 2>&1 \
+    && LOG "Samba password updated for $SMB_USER" \
+    || WARN "Could not set Samba password for $SMB_USER (try: sudo smbpasswd $SMB_USER)"
+else
+  LOG "Creating Samba user $SMB_USER"
+  printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd -a "$SMB_USER" >/dev/null 2>&1 \
+    && LOG "Samba user $SMB_USER created" \
+    || WARN "Could not create Samba user $SMB_USER (try: sudo smbpasswd -a $SMB_USER)"
+fi
+
+# Open the firewall for Samba if ufw is active
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  (ufw allow smb 2>/dev/null || ufw allow samba 2>/dev/null || true) && LOG "ufw: allow smb added"
+fi
+
+systemctl enable --now smbd.service 2>/dev/null \
+  || { systemctl enable smbd && systemctl restart smbd; } \
+  || WARN "Could not start smbd — the Samba share may not be served"
+
+# ----------------------------------------------------- done
+cat << EOF
+
+$(printf '\033[1;32m')Photo Frame installed.$(printf '\033[0m')
+  App files : $APP_DIR
+  Data      : photos/, settings.json, current.json and displays.json were preserved
+  Server    : photo-frame.service (user: $SERVER_USER, port: $PORT)
+  Kiosk     : photo-frame-kiosk.service (user: $KIOSK_USER, URL: $KIOSK_URL)
+  Screens   : screen always on (xset keep-awake + logind IdleAction=ignore)
+  Samba     : share "$SMB_SHARE" → $APP_DIR/photos (user: $SMB_USER)
+              (default password "changeme" — change after first use)
+
+Useful commands (as $KIOSK_USER):
+  journalctl --user -u photo-frame-kiosk.service -f
+  systemctl --user status photo-frame-kiosk.service
+
+The config server log:
+  journalctl --unit photo-frame.service -f
+
+Notes:
+  - The kiosk requires $KIOSK_USER to have a graphical session (auto-login or
+    a GUI login) — otherwise it starts on that login.
+  - Samba share "$SMB_SHARE" exposes $APP_DIR/photos. The default password is
+    "changeme" — change it after first use: sudo smbpasswd $SMB_USER
+  - The screen is kept on by the kiosk unit (xset) and a logind drop-in
+    (/etc/systemd/logind.conf.d/photo-frame.conf). The logind drop-in takes
+    effect on the next boot, or after systemd-logind is restarted (which may
+    drop active sessions).
+  - The GNOME power idle / screen-blanking / on-screen-keyboard settings only
+    apply when $KIOSK_USER has a desktop session.
+  - Firefox is the built-in browser Ubuntu provides (snap). If snapd is still
+    finishing its initial setup, log in and verify.
+  - photo-frame-display.service (Xorg/feh) is now removed; no feh/Xorg display
+    will run on the frame.
+EOF

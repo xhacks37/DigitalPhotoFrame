@@ -1,0 +1,791 @@
+'use strict';
+/*
+ * Digital Photo Frame — config server + browser display (kiosk)
+ *
+ * - Serves a config web UI (this file) at PORT (default 3737)
+ * - Uploads photos (auto-rotated to the correct orientation on ingest)
+ * - Tracks the current photo (current.json)
+ * - Tracks playback settings (settings.json: interval + rotation + folder filter)
+ *
+ * Folder filtering: photos are filtered by their path relative to PHOTOS_DIR.
+ * The root folder shows all photos; selecting a subfolder shows only photos
+ * inside it and its descendants. With no filter, play every photo.
+ *
+ * Display model: kiosk browser pages (/display?d=N) drive each screen. The
+ * kiosk unit opens /display?d=1 — display 1 is the master display: it cannot
+ * be closed (no auto-delete) or deleted, and other displays mirror it.
+ * The config UI only writes photos and JSON files.
+ */
+const express = require('express');
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const http = require('http');
+// WiFi setup + fallback-hotspot watchdog (NetworkManager/nmcli). See WIFI.md.
+const wifi = require('./wifi');
+const APP_DIR = __dirname;
+const PHOTOS_DIR = path.join(APP_DIR, 'photos');
+const CURRENT_FILE = path.join(APP_DIR, 'current.json');
+const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
+const PORT = Number(process.env.PORT || 3737);
+const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
+const MAX_UPLOAD = 25 * 1024 * 1024; // 25 MiB
+const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
+const ALLOWED_ROTATIONS = new Set([0, 90, 180, 270]);
+
+// ---------------------------------------------------------------- setup
+if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(APP_DIR, 'public')));
+
+// --------------------------------------------------------- path helpers
+// Resolve a photo id ("file.jpg") to a safe absolute path within PHOTOS_DIR.
+function normalizeId(id) {
+  if (typeof id !== 'string') return null;
+  const segments = id.split('/').filter((s) => s.length > 0);
+  if (!segments.length) return null;
+  if (segments.some((s) => s === '.' || s === '..' || s.indexOf(String.fromCharCode(92)) !== -1 || s.includes('/'))) return null;
+  const resolved = path.resolve(PHOTOS_DIR, ...segments);
+  if (resolved !== PHOTOS_DIR && !resolved.startsWith(PHOTOS_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function readJsonTmp(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonTmp(file, obj) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+// --------------------------------------------------------- folder helpers
+// Filter photos by folder path prefix. An empty filter matches all photos.
+function matchesFolderFilter(photoId, folderFilter) {
+  if (!folderFilter || folderFilter === '') return true;
+  return photoId.startsWith(folderFilter + '/') || photoId === folderFilter;
+}
+
+// Walk the photos directory and collect folder structure for the UI dropdown.
+function buildFolderTree() {
+  const folders = new Set();
+  function walk(dir, rel) {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const fullPath = path.join(dir, entry.name);
+      const relPath = rel ? rel + '/' + entry.name : entry.name;
+      folders.add(relPath);
+      walk(fullPath, relPath);
+    }
+  }
+  walk(PHOTOS_DIR, '');
+  return [...folders].sort((a, b) => a.localeCompare(b));
+}
+
+// ------------------------------------------------------------- settings
+function readSettings() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    const interval = Number.isInteger(raw.interval) && raw.interval >= 0 && raw.interval <= 3600 ? raw.interval : DEFAULT_SETTINGS.interval;
+    const rotation = Number.isInteger(raw.rotation) && ALLOWED_ROTATIONS.has(raw.rotation) ? raw.rotation : 0;
+    const folderFilter = typeof raw.folderFilter === 'string' ? raw.folderFilter.trim() : '';
+    return { interval, rotation, folderFilter };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function writeSettings(settings) {
+  writeJsonTmp(SETTINGS_FILE, { interval: settings.interval, rotation: settings.rotation, folderFilter: settings.folderFilter });
+}
+
+// ---------------------------------------------------------- current photo
+function readCurrentId() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CURRENT_FILE, 'utf8'));
+    return raw && typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCurrentId(id) {
+  writeJsonTmp(CURRENT_FILE, { id });
+}
+
+// -------------------------------------------------------------- displays
+// Independent display profiles. Each profile drives a browser window at
+// /display?d=<id> with its own photo settings (interval, folder filter) and
+// screen rotation. Display 1 is the master: it cannot close or be deleted,
+// and other displays can mirror it (same photo, same timing). The config
+// server advances each looping display itself; no root process is involved.
+const DISPLAYS_FILE = path.join(APP_DIR, 'displays.json');
+const MASTER_DISPLAY_ID = 1; // the master display (kiosk URL /display?d=1)
+const isLockedMasterDisplay = (d) => d && d.id === MASTER_DISPLAY_ID;
+let displays = loadDisplays();
+const displayTimers = new Map();   // id -> timestamp of last advance
+const displayPresence = new Map();  // id -> number of connected sockets viewing it
+const displayDeleteTimers = new Map(); // id -> pending auto-delete timer
+
+function loadDisplays() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(DISPLAYS_FILE, 'utf8'));
+    const list = Array.isArray(raw.displays) ? raw.displays : (Array.isArray(raw) ? raw : []);
+    const parsed = list
+      .filter((d) => d && Number.isInteger(d.id))
+      .map((d) => {
+        const folderFilter = typeof d.folderFilter === 'string' ? d.folderFilter.trim() : '';
+        // Legacy X-display mirror (group:'main') no longer exists — drop it.
+        const group = typeof d.group !== 'string' && Number.isInteger(d.group) ? d.group : null;
+        return {
+          id: d.id,
+          name: typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 40) : 'Display ' + d.id,
+          interval: Number.isInteger(d.interval) && d.interval >= 0 && d.interval <= 3600 ? d.interval : DEFAULT_SETTINGS.interval,
+          rotation: Number.isInteger(d.rotation) && ALLOWED_ROTATIONS.has(d.rotation) ? d.rotation : 0,
+          folderFilter,
+          index: Number.isInteger(d.index) && d.index >= 0 ? d.index : 0,
+          currentId: typeof d.currentId === 'string' && d.currentId.length > 0 ? d.currentId : null,
+          group,
+        };
+      });
+    const ids = new Set(parsed.map((d) => d.id));
+    for (const d of parsed) if (d.group && !ids.has(d.group)) d.group = null; // mirror of a gone display → independent
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
+// Ensure the master display always exists (locked, independent).
+(function ensureMasterDisplay() {
+  if (!findDisplay(MASTER_DISPLAY_ID)) {
+    displays = [{
+      id: MASTER_DISPLAY_ID,
+      name: 'Master display',
+      interval: DEFAULT_SETTINGS.interval,
+      rotation: 0,
+      folderFilter: '',
+      index: 0,
+      currentId: null,
+      group: null,
+    }, ...displays];
+    try { saveDisplays(); } catch (e) { console.warn('could not persist master display: ' + e.message); }
+  }
+})();
+
+function saveDisplays() {
+  writeJsonTmp(DISPLAYS_FILE, {
+    displays: displays.map((d) => ({ id: d.id, name: d.name, interval: d.interval, rotation: d.rotation, folderFilter: d.folderFilter, index: d.index, currentId: d.currentId, group: d.group || null })),
+  });
+}
+
+function removeDisplayById(id, reason) {
+  const d = findDisplay(id);
+  if (!d) return;
+  displays = displays.filter((x) => x.id !== id);
+  saveDisplays();
+  displayTimers.delete(id);
+  if (displayDeleteTimers.has(id)) {
+    clearTimeout(displayDeleteTimers.get(id));
+    displayDeleteTimers.delete(id);
+  }
+  console.log('Display ' + d.id + ' removed' + (reason ? ' — ' + reason : ''));
+}
+
+function findDisplay(id) {
+  return displays.find((d) => d.id === Number(id)) || null;
+}
+
+// Which group a display belongs to. Independent displays are their own group;
+// mirrors follow a master display (display 1 or any other display) and show the
+// same photo at the same time.
+function isMirror(d) {
+  return Number.isInteger(d.group) && !!findDisplay(d.group);
+}
+
+function masterDisplayName(d) {
+  if (!d.group) return null;
+  const m = findDisplay(d.group);
+  return m ? m.name : '(deleted display)';
+}
+
+// The state a display shows right now. Independent displays use their own
+// index/currentId; mirrors show the same show the master does.
+function displayState(d) {
+  if (d.group && findDisplay(d.group)) {
+    const st = displayState(findDisplay(d.group));
+    return { ...st, rotation: d.rotation, writtenAt: Date.now() };
+  }
+  return ownDisplayState(d);
+}
+
+function ownDisplayState(d) {
+  const photos = displayPhotoList(d);
+  if (d.interval > 0 && photos.length) {
+    const idx = d.index % photos.length;
+    return {
+      writtenAt: Date.now(), mode: 'loop', interval: d.interval, rotation: d.rotation,
+      count: photos.length, list: photos.map((p) => p.id), index: idx, currentId: photos[idx].id,
+    };
+  }
+  const singleId = d.currentId && fs.existsSync(path.join(PHOTOS_DIR, ...d.currentId.split('/'))) ? d.currentId : null;
+  return {
+    writtenAt: Date.now(), mode: singleId ? 'single' : 'none', interval: 0, rotation: d.rotation,
+    count: singleId ? 1 : 0, list: singleId ? [singleId] : [], index: singleId ? 0 : -1, currentId: singleId,
+  };
+}
+
+function displayPhotoList(d) {
+  return listPhotos(d.folderFilter);
+}
+
+// State in the same shape as display-loop.js' browser state file, so
+// /display?d=N can render it unchanged.
+function advanceDisplay(d) {
+  if (isMirror(d)) return; // mirrors are driven by their master / X display, not by this timer
+  const photos = displayPhotoList(d);
+  if (!photos.length) return;
+  d.index = (d.index + 1) % photos.length;
+  d.currentId = photos[d.index].id;
+}
+
+function broadcastDisplayState(d) {
+  if (!io) return;
+  io.to('display:' + d.id).emit('dispstate', displayState(d));
+}
+
+// Advance every looping (non-mirror) display on a 1s tick.
+setInterval(() => {
+  const now = Date.now();
+  let changed = false;
+  for (const d of displays) {
+    if (isMirror(d)) continue; // mirrors follow their master's state
+    if (d.interval <= 0 || !displayPhotoList(d).length) continue;
+    const last = displayTimers.get(d.id);
+    if (last === undefined || now - last >= d.interval * 1000) {
+      advanceDisplay(d);
+      displayTimers.set(d.id, now);
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveDisplays();
+    displays.forEach(broadcastDisplayState);
+    broadcastLibrary();
+  }
+}, 1000);
+
+function photoNameById(id) {
+  if (!id) return null;
+  const p = listPhotos([]).find((x) => x.id === id);
+  return p ? p.name : id;
+}
+
+function normalizeDisplayPatch(body, d) {
+  const out = {};
+  if (body.name !== undefined && body.name !== null) {
+    if (typeof body.name !== 'string' || !body.name.trim()) throw new Error('Name must be a non-empty string');
+    out.name = body.name.trim().slice(0, 40);
+  }
+  if (body.interval !== undefined && body.interval !== null) {
+    const v = Number(body.interval);
+    if (!Number.isInteger(v) || v < 0 || v > 3600) throw new Error('Interval must be an integer between 0 and 3600 seconds');
+    out.interval = v;
+  }
+  if (body.rotation !== undefined && body.rotation !== null) {
+    const v = Number(body.rotation);
+    if (!Number.isInteger(v) || !ALLOWED_ROTATIONS.has(v)) throw new Error('Rotation must be one of 0, 90, 180 or 270 degrees');
+    out.rotation = v;
+  }
+  if (body.folderFilter !== undefined && body.folderFilter !== null) {
+    const v = typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '';
+    out.folderFilter = v;
+  }
+  if (body.currentId !== undefined) {
+    if (body.currentId === null || body.currentId === '') {
+      out.currentId = null;
+    } else if (typeof body.currentId === 'string' && fs.existsSync(path.join(PHOTOS_DIR, ...body.currentId.split('/')))) {
+      out.currentId = body.currentId;
+    } else {
+      throw new Error('Unknown photo id');
+    }
+  }
+  return out;
+}
+
+function applyDisplayPatch(d, patch) {
+  if (isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.currentId !== undefined)) {
+    throw new Error('Photo, folder filter and timing are shared with the ' + masterDisplayName(d) + ' display — edit the master instead');
+  }
+  Object.assign(d, patch);
+  if (patch.folderFilter !== undefined) {
+    d.folderFilter = patch.folderFilter;
+  }
+  // a settings change restarts this display's loop timing
+  if (!isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.currentId !== undefined)) {
+    displayTimers.set(d.id, Date.now());
+    const photos = displayPhotoList(d);
+    if (photos.length) d.index = Math.min(d.index, photos.length - 1) % photos.length;
+  }
+  saveDisplays();
+  broadcastDisplayState(d);
+  broadcastLibrary();
+}
+
+// Switch a mirror back to an independent display, keeping whatever it was
+// mirroring live right now (current photo/timing if any).
+function unlinkDisplayMirror(d) {
+  const masterId = typeof d.group === 'number' ? d.group : null;
+  const st = displayState(d);
+  d.group = null;
+  if (st.mode === 'loop' || st.mode === 'single' || st.mode === 'none') {
+    d.interval = st.interval || 0;
+    d.index = st.index >= 0 ? st.index : 0;
+    d.currentId = st.currentId || d.currentId;
+    const master = masterId ? findDisplay(masterId) : null;
+    d.folderFilter = master ? (master.folderFilter || '') : d.folderFilter;
+  }
+  displayTimers.set(d.id, Date.now());
+  d._lastKey = null;
+  saveDisplays();
+  broadcastDisplayState(d);
+}
+
+// -------------------------------------------------------------- photos
+// Photo "id" is always a relative path within PHOTOS_DIR ("file.jpg").
+// listPhotos(folderFilter) filters to photos inside the given folder (and subfolders).
+// An empty filter returns every photo.
+function listPhotos(folderFilter) {
+  const all = solvePhotos();
+  if (!folderFilter || folderFilter === '') return all;
+  return all.filter((p) => matchesFolderFilter(p.id, folderFilter));
+}
+
+// Photo "id" is always a relative path within PHOTOS_DIR ("file.jpg" or "folder/file.jpg").
+// The walk is recursive so photos dropped into a subfolder of the shared photos
+// root (e.g. via the samba share) are found too.
+function walkPhotos() {
+  const out = [];
+  function collect(dir, relBase) {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const rel = relBase ? relBase + '/' + entry.name : entry.name;
+      if (entry.isDirectory()) {
+        collect(path.join(dir, entry.name), rel);
+      } else if (entry.isFile() && ALLOWED_EXT.has(path.extname(entry.name).toLowerCase())) {
+        out.push(rel);
+      }
+    }
+  }
+  collect(PHOTOS_DIR, '');
+  return out;
+}
+
+function solvePhotos() {
+  if (!fs.existsSync(PHOTOS_DIR)) return [];
+  return walkPhotos()
+    .map((id) => {
+      const full = path.join(PHOTOS_DIR, ...id.split('/'));
+      let st;
+      try { st = fs.statSync(full); } catch { return null; }
+      const base = path.basename(id, path.extname(id)).replace(/^(\d{13,}-[a-z0-9]{6}-)+/, '');
+      return { id, name: base, size: st.size, createdAt: st.mtime.toISOString() };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+// ---------------------------------------------------------- EXIF normalize
+// Detect display_orientation with ffprobe; only re-encode when a photo is
+// tagged with a rotation. No-op (original bytes) when ffprobe is unavailable.
+function detectOrientation(file) {
+  try {
+    const out = execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'side_data=display_orientation', '-of', 'csv=p=0', file],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    const n = Number(out);
+    return Number.isInteger(n) && n >= 1 && n <= 8 ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function normalizeOrientation(file) {
+  try {
+    const orientation = detectOrientation(file);
+    if (orientation === 1) return file;
+    const ext = path.extname(file).toLowerCase() || '.jpg';
+    const target = file + '.normalized' + ext;
+    execFileSync(
+      'ffmpeg',
+      ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-vf', 'auto_rotate', target],
+      { stdio: ['ignore', 'ignore', 'ignore'] }
+    );
+    fs.renameSync(target, file);
+  } catch (err) {
+    console.warn('EXIF normalization skipped for ' + path.basename(file) + ': ' + err.message);
+  }
+  return file;
+}
+
+// ------------------------------------------------------------------ photos
+// Files are stored directly in PHOTOS_DIR with timestamped names.
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, PHOTOS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+    const base = path
+      .basename(file.originalname, ext)
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'photo';
+    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: MAX_UPLOAD },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (ALLOWED_EXT.has(ext)) cb(null, true);
+    else cb(new Error('Only JPEG/PNG/GIF/WebP photos are allowed'));
+  },
+});
+
+// ---------------------------------------------------------------- routes
+app.get('/api/photos', (req, res) => {
+  scanRootForNewPhotos();
+  const settings = readSettings();
+  res.json({
+     // The library shows every photo; folder filtering is applied via settings.
+    photos: listPhotos(settings.folderFilter),
+    currentId: readCurrentId(),
+    settings,
+  });
+});
+
+app.get('/api/settings', (req, res) => {
+  const settings = readSettings();
+  res.json(settings);
+});
+
+app.post('/api/settings', (req, res) => {
+  const body = req.body || {};
+  const current = readSettings();
+  const interval = body.interval === undefined || body.interval === null ? current.interval : Number(body.interval);
+  if (!Number.isInteger(interval) || interval < 0 || interval > 3600) {
+    return res.status(400).json({ error: 'Interval must be an integer between 0 and 3600 seconds' });
+  }
+  const rotation = body.rotation === undefined || body.rotation === null ? current.rotation : Number(body.rotation);
+  if (!Number.isInteger(rotation) || !ALLOWED_ROTATIONS.has(rotation)) {
+    return res.status(400).json({ error: 'Rotation must be one of 0, 90, 180 or 270 degrees' });
+  }
+
+  const folderFilter = body.folderFilter === undefined || body.folderFilter === null ? current.folderFilter : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '');
+  const settings = { interval, rotation, folderFilter };
+  writeSettings(settings);
+  res.json(readSettings());
+});
+
+// -------------------------------------------------------------- displays API
+function displayView(d) {
+  const st = displayState(d);
+  return {
+    ...d,
+    state: st,
+    currentName: photoNameById(st.currentId),
+    isMirror: isMirror(d),
+    masterName: masterDisplayName(d),
+    isMaster: isLockedMasterDisplay(d),
+  };
+}
+
+app.get('/api/displays', (req, res) => {
+  res.json({ displays: displays.map(displayView) });
+});
+
+app.post('/api/displays', (req, res) => {
+  const body = req.body || {};
+  let id = displays.length ? Math.max(...displays.map((d) => d.id)) + 1 : 1;
+  while (findDisplay(id)) id++;
+  let base, group;
+  if (body.duplicateOf === 'main' || body.duplicateOf === 'x') {
+    // Legacy shorthand: mirror of the master display (display 1).
+    body.duplicateOf = MASTER_DISPLAY_ID;
+  }
+  if (body.duplicateOf !== undefined && body.duplicateOf !== null) {
+    const dupId = Number(body.duplicateOf);
+    const src = Number.isInteger(dupId) ? findDisplay(dupId) : null;
+    if (!src) return res.status(400).json({ error: 'Unknown display to duplicate' });
+    if (isMirror(src)) {
+      // Duplicate the whole group, not just the mirror. Mirrors the master.
+      group = src.group;
+      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', currentId: displayState(src).currentId };
+    } else {
+      group = src.id;
+      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', currentId: displayState(src).currentId };
+    }
+  } else {
+    base = { name: 'Display ' + id, interval: DEFAULT_SETTINGS.interval, rotation: 0, folderFilter: '', currentId: null };
+    group = null;
+  }
+  let patch;
+  try {
+    patch = normalizeDisplayPatch({ name: body.name, interval: body.interval, rotation: body.rotation, folderFilter: body.folderFilter }, base);
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  const d = { ...base, ...patch, id, folderFilter: patch.folderFilter || base.folderFilter || '', index: 0 };
+  d.group = group;
+  displayTimers.set(d.id, Date.now());
+  displays.push(d);
+  displayTimers.set(d.id, Date.now());
+  saveDisplays();
+  broadcastDisplayState(d);
+  res.status(201).json({ displays: displays.map(displayView) });
+});
+
+app.put('/api/displays/:id', (req, res) => {
+  const d = findDisplay(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Unknown display' });
+  try {
+    applyDisplayPatch(d, normalizeDisplayPatch(req.body || {}, d));
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  res.json(displayView(d));
+});
+
+// Break a mirror away from its master. The moved display keeps whatever
+// photo/timing it was mirroring live — then it is independent again.
+app.post('/api/displays/:id/unlink', (req, res) => {
+  const d = findDisplay(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Unknown display' });
+  if (!isMirror(d)) return res.json(displayView(d));
+  unlinkDisplayMirror(d);
+  res.json(displayView(d));
+});
+
+app.delete('/api/displays/:id', (req, res) => {
+  const d = findDisplay(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Unknown display' });
+  if (isLockedMasterDisplay(d)) return res.status(403).json({ error: 'The master display cannot be deleted' });
+  const mirrors = displays.filter((x) => x.id !== d.id && x.group === d.id);
+  for (const m of mirrors) unlinkDisplayMirror(m); // keepd display whatever it was mirroring
+  displays = displays.filter((x) => x.id !== d.id);
+  displayTimers.delete(d.id);
+  for (const m of mirrors) displayTimers.delete(m.id);
+  for (const m of mirrors) displayTimers.set(m.id, Date.now());
+  saveDisplays();
+  displays.forEach(broadcastDisplayState);
+  broadcastLibrary();
+  res.json({ ok: true });
+});
+
+app.post('/api/displays/:id/current', (req, res) => {
+  const d = findDisplay(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Unknown display' });
+  try {
+    applyDisplayPatch(d, normalizeDisplayPatch(req.body || {}, d));
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  res.json(displayView(d));
+});
+
+app.post('/api/photos', (req, res) => {
+  upload.single('photo')(req, res, (err) => {
+    if (err) {
+      const isSize = /file too large/i.test(err.message);
+      return res.status(isSize ? 413 : 400).json({
+        error: isSize ? 'Photo is too large (max 25 MiB)' : err.message,
+      });
+    }
+    if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
+    const filePath = normalizeOrientation(req.file.path);
+    const rel = path.basename(req.file.filename);
+    const name = path.basename(req.file.filename, path.extname(req.file.filename)).replace(/^(\d{13,}-[a-z0-9]{6}-)+/, '');
+    broadcastLibrary();
+    res.status(201).json({
+      id: rel,
+      name,
+      size: fs.statSync(filePath).size,
+    });
+  });
+});
+
+app.delete('/api/photos/:id', (req, res) => {
+  const id = req.params.id;
+  const file = normalizeId(id);
+  if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Photo not found' });
+  fs.unlinkSync(file);
+  if (readCurrentId() === id) writeCurrentId(null);
+  broadcastLibrary();
+  res.json({ deleted: id });
+});
+
+// Return folder structure for the UI dropdown
+app.get('/api/folders', (req, res) => {
+  res.json({ folders: buildFolderTree() });
+});
+
+// "Set current" switches single-photo mode (interval = 0). In timed-loop mode
+// the current photo is ignored by the frame, but we keep it so it reappears
+// in single-photo mode.
+app.post('/api/current', (req, res) => {
+  const id = req.body && req.body.id;
+  if (id === null || id === '') {
+    writeCurrentId(null);
+    broadcastLibrary();
+    return res.json({ id: null });
+  }
+  if (typeof id !== 'string') return res.status(400).json({ error: 'Invalid id' });
+  const file = normalizeId(id);
+  if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Photo not found' });
+  writeCurrentId(id);
+  broadcastLibrary();
+  res.json({ id });
+});
+
+// -------------------------------------------------------------- wifi setup API
+// WiFi management + fallback hotspot live in wifi.js. The control panel polls
+// /api/wifi/status and can scan, connect to a network, or configure the AP.
+app.get('/api/wifi/status', (req, res) => {
+  res.json(wifi.status());
+});
+
+app.post('/api/wifi/scan', (req, res) => {
+  const r = wifi.scan();
+  const networks = r.networks || [];
+  if (!networks.length && r.error) return res.json({ networks: [], warning: r.error });
+  res.json({ networks });
+});
+
+app.post('/api/wifi/connect', (req, res) => {
+  const body = req.body || {};
+  const r = wifi.connectWifi(typeof body.ssid === 'string' ? body.ssid : '',
+    typeof body.password === 'string' ? body.password : '');
+  res.status(r.ok ? 200 : 400).json(r);
+});
+
+app.put('/api/wifi/hotspot', (req, res) => {
+  const r = wifi.setHotspot(req.body || {});
+  res.status(r.ok ? 200 : 400).json(r);
+});
+
+// Simple one-shot current-photo endpoint used by framebuffer loops.
+app.get('/current.jpg', (req, res) => {
+  const id = readCurrentId();
+  if (!id) return res.status(404).type('text/plain').send('no photo set');
+  const file = normalizeId(id);
+  if (!file || !fs.existsSync(file)) return res.status(404).type('text/plain').send('current photo missing');
+  res.set('Cache-Control', 'no-cache').sendFile(file);
+});
+
+// Browser-based frame display: point any screen at /display?d=<id>.
+// Displays are browser-driven via Socket.IO; /display defaults to the master.
+app.get('/display', (req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(APP_DIR, 'public', 'display.html'));
+});
+
+// thumbnail endpoint for the web UI (absolute path under photos/)
+app.use('/photos', express.static(PHOTOS_DIR, { index: false, maxAge: '5m', dotfiles: 'deny' }));
+
+// -------------------------------------------------------- folder scanner
+// Periodically scan the photos root for newly dropped photos (the samba share
+// target). Photos are filtered by their path structure.
+// Timer-based rather than inotify because the share may be a network mount
+// where file-watch events are unreliable.
+function scanRootForNewPhotos() {
+  // No folder tagging anymore - photos are filtered by their path structure.
+}
+scanRootForNewPhotos();
+setInterval(scanRootForNewPhotos, 5000);
+
+// WiFi watchdog: when this machine has no Wi-Fi connection it starts
+// broadcasting the fallback hotspot (see WIFI.md) so the config UI stays
+// reachable; when Wi-Fi comes back, the AP is switched off.
+if (!process.env.PHOTOFRAME_DISABLE_WIFI) wifi.startWatchdog();
+
+// -------------------------------------------------------------- realtime sync
+// The browser display (/display) is kept in step with the config server by
+// pushing updates over Socket.IO instead of polling. The config server advances
+// each looping (non-mirror) display once a second and broadcasts the full display
+// state; mirror displays render the same state their master produces.
+const { Server: SocketIOServer } = require('socket.io');
+
+let io = null;
+
+function currentLibrary() {
+  const settings = readSettings();
+  return { photos: listPhotos(settings.folderFilter), currentId: readCurrentId(), settings: settings };
+}
+
+function broadcastLibrary() {
+  if (!io) return;
+  io.emit('library', currentLibrary());
+}
+
+// -------------------------------------------------------------- serve
+const httpServer = http.createServer(app);
+io = new SocketIOServer(httpServer, { cors: { origin: '*' } });
+
+io.on('connection', (socket) => {
+  const dParam = socket.handshake.query.d;
+  const dId = Number(dParam);
+  const disp = Number.isInteger(dId) && dId > 0 ? findDisplay(dId) : findDisplay(MASTER_DISPLAY_ID);
+  if (disp) {
+    // A window viewing one of the independent displays: follow that display only.
+    socket.join('display:' + disp.id);
+    socket.emit('init', { state: displayState(disp), library: currentLibrary(), display: { id: disp.id, name: disp.name, master: disp.id === MASTER_DISPLAY_ID } });
+    const n = (displayPresence.get(disp.id) || 0) + 1;
+    displayPresence.set(disp.id, n);
+    if (n === 1 && displayDeleteTimers.has(disp.id)) {
+      clearTimeout(displayDeleteTimers.get(disp.id));
+      displayDeleteTimers.delete(disp.id);
+    }
+    socket.on('disconnect', () => {
+      const left = (displayPresence.get(disp.id) || 0) - 1;
+      if (left > 0) {
+        displayPresence.set(disp.id, left);
+        return;
+      }
+      displayPresence.delete(disp.id);
+      // The master display never auto-closes: it can't be deleted.
+      if (isLockedMasterDisplay(disp)) return;
+      if (!displayDeleteTimers.has(disp.id)) {
+        // Last window for this display is gone: delete it after 30s unless one reconnects.
+        displayDeleteTimers.set(disp.id, setTimeout(() => {
+          displayDeleteTimers.delete(disp.id);
+          removeDisplayById(disp.id, 'no connected window for 30s');
+        }, 30000));
+      }
+    });
+    return;
+  }
+  socket.emit('init', { state: displayState(findDisplay(MASTER_DISPLAY_ID)), library: currentLibrary(), displayError: 'Display not found' });
+});
+
+httpServer.listen(PORT, () => {
+  console.log('Photo frame ' + PORT + ' — config UI at http://localhost:' + PORT + '/');
+});
+
+process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));

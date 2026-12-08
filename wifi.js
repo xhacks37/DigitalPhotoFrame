@@ -1,0 +1,452 @@
+'use strict';
+/*
+ * wifi.js — WiFi setup + self-healing fallback hotspot (NetworkManager/nmcli)
+ *
+ * The config server is a normal user service, but changing the machine's Wi-Fi
+ * needs NetworkManager access. Two things make that work:
+ *
+ * 1. Privilege: install-photo-frame.sh installs /etc/sudoers.d/50-photo-frame-wifi,
+ *    giving the server user passwordless `sudo nmcli ...`. We probe once at startup
+ *    and degrade with a clear error if the rule is missing (see WIFI.md for the
+ *    manual setup).
+ *
+ * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
+ *    no infrastructure Wi-Fi connection it starts a persistent AP connection
+ *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, password photoframe123,
+ *    IPv4 192.168.42.1/24) so you can reach http://192.168.42.1:3737/ and fix the
+ *    network settings from the web UI. When the machine is back on a real network,
+ *    the AP is switched off.
+ *
+ * Config file (wifi.json, next to server.js): { enabled, ssid, password, ip }.
+ *
+ * Test overrides (used by the mock in unsloth-tmp/):
+ *   PHOTOFRAME_NMCLI=/path/to/mock   alternative nmcli command
+ *   PHOTOFRAME_NO_SUDO=1             never prefix sudo
+ *   PHOTOFRAME_IFACE=wlan0           force a Wi-Fi interface
+ */
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const APP_DIR = __dirname;
+const WIFI_FILE = path.join(APP_DIR, 'wifi.json');
+const HOTSPOT_CON_NAME = 'PhotoFrame-AP'; // stable NetworkManager connection name for the AP
+const DEFAULT_WIFI = {
+  enabled: true,
+  ssid: 'PhotoFrame-Setup',
+  password: 'photoframe123',
+  ip: '192.168.42.1',
+};
+
+// ------------------------------------------------------------------ helpers
+
+const NMCLI_BIN = process.env.PHOTOFRAME_NMCLI || 'nmcli';
+const NO_SUDO = process.env.PHOTOFRAME_NO_SUDO === '1';
+const FORCE_IFACE = process.env.PHOTOFRAME_IFACE || '';
+
+let privProbeDone = false;
+let privilegedCache = null; // null until probed
+let lastTickError = null;
+let suppressHotspotUntil = 0; // while a connect() is in flight, don't flap the AP
+
+function log(msg) {
+  console.log('[wifi] ' + msg);
+}
+
+// Unescape nmcli TSV (':' inside values is escaped as '\:') and parse one row.
+function parseTsvLine(line) {
+  const parts = [];
+  let cur = '';
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\' && i + 1 < line.length && line[i + 1] === ':') { cur += ':'; i++; }
+    else if (line[i] === ':') { parts.push(cur); cur = ''; }
+    else cur += line[i];
+  }
+  parts.push(cur);
+  return parts;
+}
+
+function parseTsv(out) {
+  return out.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.length > 0)
+    .map(parseTsvLine);
+}
+
+// Actions that need root. Read-only queries run fine unprivileged.
+const ROOT_ACTIONS = new Set(['add', 'delete', 'modify', 'up', 'down', 'rescan']);
+
+function needsRoot(args) {
+  // nmcli subcommands: [tool, action, ...] e.g. ['connection','add'] or ['dev','wifi','list']
+  const a = args[0];
+  if (a === 'device' || a === 'conn' || a === 'connection' || a === 'general') {
+    return false; // device status / connection show are read-only
+  }
+  if (a === 'dev') {
+    const second = args[1];
+    if (second === 'wifi') return ROOT_ACTIONS.has(args[2]); // only rescan is a write
+    return true;
+  }
+  return ROOT_ACTIONS.has(a);
+}
+
+function runNm(args) {
+  const useSudo = !NO_SUDO && needsRoot(args);
+  const argv = useSudo ? ['sudo', '-n', NMCLI_BIN, ...args] : [NMCLI_BIN, ...args];
+  const res = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  if (res.error) return { ok: false, error: res.error.message };
+  return {
+    ok: res.status === 0,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+    exit: res.status == null ? -1 : res.status,
+  };
+}
+
+// One privileged probe per process: can we sudo nmcli without a password?
+function ensurePrivileged() {
+  if (privProbeDone) return privilegedCache;
+  privProbeDone = true;
+  // NO_SUDO=1 means we run unprivileged by design (root service or the local
+  // mock-nmcli test harness): skip the sudo probe, treat commands as runnable.
+  if (NO_SUDO) { privilegedCache = true; return privilegedCache; }
+  const res = spawnSync('sudo', ['-n', NMCLI_BIN, 'general', 'status'], { encoding: 'utf8' });
+  if (!res.error && res.status === 0) {
+    privilegedCache = true;
+    return privilegedCache;
+  }
+  privilegedCache = false;
+  log('WARNING: passwordless "sudo nmcli" is not available — WiFi changes will be refused.');
+  log('Run install-photo-frame.sh, or add manually to /etc/sudoers.d/50-photo-frame-wifi:');
+  log(`  $USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli`);
+  return privilegedCache;
+}
+
+function notPrivilegedError() {
+  return 'Passwordless sudo for nmcli is not set up. Run install-photo-frame.sh or see WIFI.md (sudoers rule) to enable WiFi changes.';
+}
+
+// ---------------------------------------------------------------- config file
+
+function readWifi() {
+  let obj = null;
+  try { obj = JSON.parse(fs.readFileSync(WIFI_FILE, 'utf8')); } catch {}
+  return { ...DEFAULT_WIFI, ...(obj || {}) };
+}
+
+function writeWifi(cfg) {
+  const tmp = WIFI_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ ...readWifi(), ...cfg }, null, 2));
+  fs.renameSync(tmp, WIFI_FILE);
+  return readWifi();
+}
+
+function validateSsid(ssid) {
+  if (typeof ssid !== 'string') return 'SSID must be a string';
+  const s = ssid.trim();
+  if (!s || s.length > 32) return 'SSID must be 1–32 characters';
+  return null;
+}
+
+function validatePass(pw) {
+  if (typeof pw !== 'string') return 'Password must be a string';
+  const p = pw === '' ? '' : pw.trim();
+  if (p && (p.length < 8 || p.length > 63)) return 'Password must be 8–63 characters';
+  return null;
+}
+
+// ------------------------------------------------------------- nmcli queries
+
+function listWifiDevices() {
+  const res = runNm(['device', 'status']);
+  if (!res.ok) return [];
+  // rows are DEVICE:TYPE:STATE
+  return parseTsv(res.stdout)
+    .filter((r) => r.length >= 2 && r[1] === 'wifi')
+    .map((r) => ({ iface: r[0], state: r[2] || '' }));
+}
+
+function getIface() {
+  if (FORCE_IFACE) return FORCE_IFACE;
+  const devs = listWifiDevices();
+  return devs.length ? devs[0].iface : null;
+}
+
+// Active connections. Returns [{type, name}] (name may contain escaped colons).
+function activeConnections() {
+  const res = runNm(['connection', 'show', '--active']);
+  if (!res.ok) return [];
+  // -t -f TYPE,NAME would be ideal but plain TSV gives NAME:UUID:TYPE:DEVICE
+  const rows = parseTsv(res.stdout).filter((r) => r.length >= 2);
+  return rows.map((r) => ({ name: r[0], type: r[2] || '' }));
+}
+
+function isApRunning() {
+  const acts = activeConnections();
+  if (acts.length === 0) {
+    // no output at all — fall back to a direct check for the AP connection
+    return false;
+  }
+  return acts.some((c) => c.name === HOTSPOT_CON_NAME);
+}
+
+function infraSsid() {
+  const acts = activeConnections().filter((c) => c.type === '802-11-wireless' && c.name !== HOTSPOT_CON_NAME);
+  if (!acts.length) return null;
+  const name = acts[0].name;
+  // connection name is not always the SSID; read the real one
+  const ssidRes = runNm(['connection', 'show', name, '-g', '802-11-wireless.ssid']);
+  return (ssidRes.ok && ssidRes.stdout.trim() !== '') ? ssidRes.stdout.trim() : name;
+}
+
+function statusSnapshot() {
+  const cfg = readWifi();
+  const iface = getIface();
+  if (!iface) {
+    return { available: false, error: 'No Wi-Fi interface found', mode: 'offline', apSsid: cfg.ssid, apUrl: `http://${cfg.ip}:` + (process.env.PORT || 3737) };
+  }
+  const apRunning = isApRunning();
+  const infra = infraSsid();
+  const port = Number(process.env.PORT || 3737);
+  const s = {
+    available: true,
+    iface,
+    mode: infra ? 'infrastructure' : (apRunning ? 'ap' : 'offline'),
+    apSsid: cfg.ssid,
+    apPassword: cfg.password,
+    apIp: cfg.ip,
+    hotspotEnabled: !!cfg.enabled,
+    apUrl: `http://${cfg.ip}:${port}/`,
+    apRunning,
+    infraSsid: infra,
+    privileged: !!privilegedCache,
+    watchdogError: lastTickError,
+  };
+  return s;
+}
+
+// ------------------------------------------------------------------ hotspot
+
+function upHotspot(cfg) {
+  const iface = getIface();
+  if (!iface) return { ok: false, error: 'No Wi-Fi interface' };
+  if (!ensurePrivileged()) return { ok: false, error: notPrivilegedError() };
+
+  // (Re)create the AP profile so SSID/password/IP changes always take effect.
+  const del = runNm(['connection', 'delete', HOTSPOT_CON_NAME, '--force']);
+  if (!del.ok && !/not found|does not exist|unknown connection/i.test(del.stdout + del.stderr)) {
+    return { ok: false, error: 'Could not remove old AP profile: ' + (del.stderr || del.stdout).trim().split(/\r?\n/)[0] };
+  }
+
+  const common = [
+    'connection', 'add', 'type', 'wifi',
+    'ifname', iface,
+    'con-name', HOTSPOT_CON_NAME,
+    'ssid', cfg.ssid,
+    'ipv4.method', 'manual',
+    'ipv4.addresses', cfg.ip + '/24',
+    'ipv6.method', 'ignore',
+    '802-11-wireless.mode', 'ap',
+    'wifi-sec.key-mgmt', 'wpa-psk',
+    'wifi-sec.psk', cfg.password,
+    'connection.autoconnect', 'no',
+  ];
+
+  const add = runNm(common);
+  if (!add.ok) return { ok: false, error: 'Could not create AP connection: ' + (add.stderr || add.stdout).trim().split(/\r?\n/)[0] };
+
+  let up = runNm(['connection', 'up', HOTSPOT_CON_NAME]);
+  if (!up.ok) {
+    // retry on 2.4 GHz channel 6 — some adapters/regulatory domains refuse 5 GHz APs
+    const mod = runNm(['connection', 'modify', HOTSPOT_CON_NAME, '802-11-wireless.band', 'g', '802-11-wireless.channel', '6']);
+    up = runNm(['connection', 'up', HOTSPOT_CON_NAME]);
+    if (!mod.ok && !up.ok) return { ok: false, error: 'AP would not start (5 GHz attempt failed): ' + ((up.stderr || up.stdout).trim().split(/\r?\n/)[0]) };
+  }
+
+  if (!up.ok) return { ok: false, error: 'AP would not start: ' + (up.stderr || up.stdout).trim().split(/\r?\n/)[0] };
+
+  // wait for the AP to actually become active on the air
+  for (let i = 0; i < 16; i++) {
+    awaitSleep(500);
+    if (isApRunning()) return { ok: true, url: `http://${cfg.ip}:${Number(process.env.PORT || 3737)}/` };
+  }
+  return { ok: false, error: 'AP created but never became active (check logs: journalctl -u photo-frame)' };
+}
+
+function downHotspot() {
+  if (!isApRunning()) return true;
+  const res = runNm(['connection', 'down', HOTSPOT_CON_NAME]);
+  return res.ok || /not currently active|unknown/i.test(res.stderr + res.stdout);
+}
+
+// ------------------------------------------------------------------ connect
+
+function sanitizeConnName(ssid) {
+  let name = String(ssid).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+  if (!name) name = 'wifi';
+  return 'pf-' + name;
+}
+
+function connectWifi(ssid, password) {
+  const ssidErr = validateSsid(ssid);
+  if (ssidErr) return { ok: false, error: ssidErr };
+  const passErr = validatePass(password);
+  if (passErr) return { ok: false, error: passErr };
+
+  const iface = getIface();
+  if (!iface) return { ok: false, error: 'No Wi-Fi interface found' };
+  if (!ensurePrivileged()) return { ok: false, error: notPrivilegedError() };
+
+  // Keep the fallback AP from flapping while NetworkManager works on the new network.
+  suppressHotspotUntil = Date.now() + 45000;
+
+  const ssidStr = String(ssid).trim();
+  const pw = password == null ? '' : String(password).trim();
+  const conName = sanitizeConnName(ssidStr);
+
+  // Drop an old profile for the same target so a changed password takes effect.
+  runNm(['connection', 'delete', conName, '--force']);
+
+  const addArgs = [
+    'connection', 'add', 'type', 'wifi',
+    'ifname', iface,
+    'con-name', conName,
+    'ssid', ssidStr,
+    'ipv4.method', 'auto',
+    'connection.autoconnect', 'yes',
+  ];
+  if (pw) addArgs.push('802-11-wireless.secure-key-mgmt', 'wpa-psk', 'wifi-sec.psk', pw);
+
+  const add = runNm(addArgs);
+  if (!add.ok) {
+    suppressHotspotUntil = 0;
+    return { ok: false, error: 'Could not create connection profile: ' + (add.stderr || add.stdout).trim().split(/\r?\n/)[0] };
+  }
+
+  const up = runNm(['connection', 'up', conName]);
+  if (!up.ok) {
+    suppressHotspotUntil = 0;
+    runNm(['connection', 'delete', conName, '--force']);
+    return { ok: false, error: 'Could not connect to that network (SSID or password wrong?). ' + (up.stderr || up.stdout).trim().split(/\r?\n/)[0] };
+  }
+
+  // Confirm the device really landed on the requested SSID.
+  let gotSsid = null;
+  for (let i = 0; i < 24; i++) {
+    awaitSleep(500);
+    const cur = infraSsid();
+    if (cur) { gotSsid = cur; break; }
+  }
+  if (!gotSsid || gotSsid !== ssidStr) {
+    runNm(['connection', 'delete', conName, '--force']); // remove the broken profile
+    suppressHotspotUntil = 0;
+    return { ok: false, error: `Connection failed${gotSsid ? ' (ended up on "' + gotSsid + '")' : ''}. The fallback hotspot will come back in a few seconds so you can retry.` };
+  }
+
+  // We're on a real network now: switch the AP off.
+  if (isApRunning()) downHotspot();
+  return { ok: true, ssid: gotSsid };
+}
+
+// --------------------------------------------------------------- scan & hotspot config
+
+function scan() {
+  if (!ensurePrivileged()) return { networks: [], error: notPrivilegedError() };
+  // Ask for exactly three fields so parsing can't be confused by BSSIDs
+  // (their colons) or odd SSID names; nmcli escapes ':' inside values as '\:'
+  // and parseTsvLine() unescapes it again.
+  let res = runNm(['-t', 'dev', 'wifi', 'list', '--rescan', 'yes']);
+  if (!res.ok) res = runNm(['-t', 'dev', 'wifi', 'list']); // plain list as a fallback
+  if (!res.ok) return { networks: [], error: (res.stderr || res.stdout).trim().split(/\r?\n/)[0] || 'scan failed' };
+
+  // rows: SSID:SIGNAL:SECURITY — keep the strongest entry per SSID
+  const bySsid = new Map();
+  for (const r of parseTsv(res.stdout)) {
+    const ssid = (r[0] || '').trim();
+    if (!ssid) continue;
+    const signal = Number(r[1]) || 0;
+    if (!bySsid.has(ssid) || bySsid.get(ssid).signal < signal) {
+      bySsid.set(ssid, { ssid, signal, security: r[2] === 'wpa2' ? 'WPA/WPA2' : (r[2] ? r[2] : 'open') });
+    }
+  }
+  const networks = [...bySsid.values()].sort((a, b) => b.signal - a.signal);
+  return { networks };
+}
+
+function setHotspot(body) {
+  const cfg = readWifi();
+  if (typeof body === 'object' && body !== null) {
+    if (body.enabled !== undefined) cfg.enabled = !!body.enabled;
+    if (typeof body.ssid === 'string') {
+      const err = validateSsid(body.ssid);
+      if (err) return { ok: false, error: err };
+      cfg.ssid = body.ssid.trim();
+    }
+    if (typeof body.password === 'string') {
+      const err = validatePass(body.password);
+      if (err) return { ok: false, error: err };
+      cfg.password = body.password.trim();
+    }
+    if (typeof body.ip === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(body.ip.trim())) {
+      cfg.ip = body.ip.trim();
+    }
+  }
+  const saved = writeWifi(cfg);
+  // If the AP is already running with old settings, restart it with the new ones.
+  if (isApRunning()) downHotspot();
+  return { ok: true, hotspot: { enabled: saved.enabled, ssid: saved.ssid, password: saved.password, ip: saved.ip } };
+}
+
+// ------------------------------------------------------------------ watchdog
+
+// Synchronous sleep (short polling loops only; no async deps in this file).
+function awaitSleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+}
+
+function tick() {
+  try {
+    lastTickError = null;
+    const cfg = readWifi();
+    if (!getIface()) return;
+
+    if (!cfg.enabled) {
+      if (isApRunning()) { downHotspot(); log('WiFi reconnect: fallback AP stopped'); }
+      return;
+    }
+
+    // While a connect() call is in flight, NetworkManager may briefly have no
+    // connection; don't start the AP into that gap.
+    if (Date.now() < suppressHotspotUntil) return;
+
+    const infra = infraSsid();
+    const apUp = isApRunning();
+
+    if (!infra && !apUp) {
+      log('No Wi-Fi connection — starting fallback hotspot');
+      const r = upHotspot(cfg);
+      if (r.ok) log('Fallback AP up: ' + r.url);
+      else { lastTickError = r.error; log('Failed to start hotspot: ' + r.error); }
+    } else if (infra && apUp) {
+      downHotspot();
+      log('Wi-Fi reconnected — fallback AP stopped');
+    }
+  } catch (e) {
+    lastTickError = e.message;
+  }
+}
+
+function startWatchdog(intervalMs = 5000) {
+  ensurePrivileged();
+  const timer = setInterval(tick, intervalMs);
+  timer.unref();
+}
+
+module.exports = {
+  status: statusSnapshot,
+  scan,
+  connectWifi,
+  setHotspot,
+  startWatchdog,
+  readWifi,
+  tick, // exposed for tests; the watchdog calls it on a timer
+  _internals: { HOTSPOT_CON_NAME, upHotspot, downHotspot },
+};

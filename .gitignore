@@ -1,0 +1,19 @@
+# Node modules & package caches
+node_modules/
+.npm/
+npm-cache/
+
+# SSH material — NEVER commit (private keys, hosts)
+.ssh/
+
+# Project scratch / OS leftovers
+unsloth-tmp/
+AppData/
+*.log
+screen.png
+photo-frame.zip
+
+# Legacy Xorg+feh variant (superseded by the browser-kiosk build at root)
+photo-frame/
+
+# Deploy bundle is built from src, not committed
