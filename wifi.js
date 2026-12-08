@@ -54,7 +54,9 @@ const NMCLI_BIN = process.env.PHOTOFRAME_NMCLI || 'nmcli';
 const NO_SUDO = process.env.PHOTOFRAME_NO_SUDO === '1';
 const FORCE_IFACE = process.env.PHOTOFRAME_IFACE || '';
 
-let privProbeDone = false;
+let privProbedAt = 0;       // ms timestamp of the last sudo probe
+let privWarned = false;     // log the WARNING only on transition, not every retry tick
+const PRIV_RETRY_MS = 30_000; // re-probe while unprivileged: NetworkManager may not be ready at boot
 let privilegedCache = null; // null until probed
 let lastTickError = null;
 let suppressHotspotUntil = 0; // while a connect() is in flight, don't flap the AP
@@ -113,20 +115,26 @@ function runNm(args) {
 
 // One privileged probe per process: can we sudo nmcli without a password?
 function ensurePrivileged() {
-  if (privProbeDone) return privilegedCache;
-  privProbeDone = true;
+  const now = Date.now();
+  if (privProbedAt && now - privProbedAt < PRIV_RETRY_MS) return privilegedCache;
+  privProbedAt = now;
   // NO_SUDO=1 means we run unprivileged by design (root service or the local
   // mock-nmcli test harness): skip the sudo probe, treat commands as runnable.
   if (NO_SUDO) { privilegedCache = true; return privilegedCache; }
   const res = spawnSync('sudo', ['-n', NMCLI_BIN, 'general', 'status'], { encoding: 'utf8' });
-  if (!res.error && res.status === 0) {
+  const ok = !res.error && res.status === 0;
+  if (ok) {
+    if (!privilegedCache && privWarned) log('[wifi] passwordless "sudo nmcli" is now available.');
     privilegedCache = true;
-    return privilegedCache;
+  } else {
+    if (!privWarned) {
+      privWarned = true;
+      log('WARNING: passwordless "sudo nmcli" is not available — WiFi changes will be refused.');
+      log('Run install-photo-frame.sh, or add manually to /etc/sudoers.d/50-photo-frame-wifi:');
+      log(`  $USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli`);
+    }
+    privilegedCache = false;
   }
-  privilegedCache = false;
-  log('WARNING: passwordless "sudo nmcli" is not available — WiFi changes will be refused.');
-  log('Run install-photo-frame.sh, or add manually to /etc/sudoers.d/50-photo-frame-wifi:');
-  log(`  $USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli`);
   return privilegedCache;
 }
 
@@ -166,7 +174,9 @@ function validatePass(pw) {
 // ------------------------------------------------------------- nmcli queries
 
 function listWifiDevices() {
-  const res = runNm(['device', 'status']);
+  // parseTsvLine() splits on ':' — only `nmcli -t` output is colon-separated,
+  // so every nmcli query that feeds it must pass `-t -f ...`.
+  const res = runNm(['-t', '-f', 'DEVICE,TYPE,STATE', 'device', 'status']);
   if (!res.ok) return [];
   // rows are DEVICE:TYPE:STATE
   return parseTsv(res.stdout)
@@ -182,11 +192,12 @@ function getIface() {
 
 // Active connections. Returns [{type, name}] (name may contain escaped colons).
 function activeConnections() {
-  const res = runNm(['connection', 'show', '--active']);
+  const res = runNm(['-t', '-f', 'NAME,TYPE', 'connection', 'show', '--active']);
   if (!res.ok) return [];
-  // -t -f TYPE,NAME would be ideal but plain TSV gives NAME:UUID:TYPE:DEVICE
+  // With `-t` each row is NAME:TYPE (no header); colons inside a name are
+  // escaped by nmcli and parseTsvLine() unescapes them.
   const rows = parseTsv(res.stdout).filter((r) => r.length >= 2);
-  return rows.map((r) => ({ name: r[0], type: r[2] || '' }));
+  return rows.map((r) => ({ name: r[0], type: r[1] || '' }));
 }
 
 function isApRunning() {
