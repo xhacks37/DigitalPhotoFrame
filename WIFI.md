@@ -11,7 +11,7 @@ if it ever loses Wi-Fi.
   NetworkManager (`nmcli`) and verifies the machine really landed on that network.
 - **Rescue hotspot**: a watchdog runs in the config server. Whenever this machine
   has *no* Wi-Fi connection of its own, it starts broadcasting a fallback access
-  point (default SSID `PhotoFrame-Setup`, password `changeme12345678`, address
+  point (default SSID `PhotoFrame-Setup`, password chosen during install, address
   `192.168.42.1`). Join it from any phone or laptop and open the panel at
   **https://192.168.42.1/** (port 443, self-signed certificate — your browser
   will ask you to accept it once) to fix the network settings. When Wi-Fi comes

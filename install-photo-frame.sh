@@ -21,7 +21,7 @@
 #   7. Keeps the screen always on (xset keep-awake in the kiosk unit +
 #      logind IdleAction=ignore + GNOME power idle as a fallback)
 #   8. Installs Samba and exposes /opt/photo-frame/photos as the
-#      "photos" network share (user: dpf, password: changeme)
+#      "photos" network share (user: dpf; the share password is asked at install)
 #   9. Writes default rescue-hotspot settings (wifi.json) plus a sudoers rule
 #      letting the config server manage Wi-Fi via nmcli without a prompt. If
 #      this machine ever loses its Wi-Fi connection it starts broadcasting a
@@ -31,10 +31,10 @@
 # Optional env overrides:
 #   SERVER_USER  user running the config server (default: dpf)
 #   KIOSK_USER   user running the kiosk          (default: SERVER_USER)
-#   PORT         config server port              (default: 3737)
-#   KIOSK_URL    URL opened by the kiosk          (default: http://127.0.0.1:<PORT>/display?d=1)
+#   PORT         config server port              (default: 443, HTTPS)
+#   KIOSK_URL    URL opened by the kiosk          (default: https://127.0.0.1:<PORT>/display?d=1)
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
-#   SMB_PASSWORD Samba user password              (default: changeme)
+#   SMB_PASSWORD Samba share password             (asked at install; preset to skip the prompt)
 #   SMB_SHARE    Samba share name                 (default: photos)
 #
 # The script re-execs through sudo if needed.
@@ -58,12 +58,34 @@ KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
 PORT="${PORT:-443}"
 KIOSK_URL="${KIOSK_URL:-https://127.0.0.1:${PORT}/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
-SMB_PASSWORD="${SMB_PASSWORD:-changeme}"
+# SMB_PASSWORD and WIFI_PASSWORD are asked interactively by ask_password below;
+# preset them in the environment (e.g. SMB_PASSWORD=... bash install-...) to skip prompts.
 SMB_SHARE="${SMB_SHARE:-photos}"
 
 LOG()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 WARN()  { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
+
+# Ask for a secret with hidden input. An existing environment variable wins, so
+# automation can preset it. Non-interactive runs (no TTY) must provide one —
+# no placeholder default is ever accepted.
+ask_password() {
+  local var="$1" label="$2" minlen="${3:-8}" maxlen="${4:-63}" val=""
+  if [[ -n "${!var:-}" ]]; then
+    LOG "$label (taken from environment: \$${var})"
+    return 0
+  fi
+  [[ -t 0 ]] || die "\$${var} is not set and stdin is not a terminal. Re-run interactively, or export ${var}=<password>."
+  while :; do
+    IFS= read -s -p "$label " val || true
+    echo >&2
+    if [[ ${#val} -lt $minlen ]]; then WARN "too short — at least $minlen characters"; continue; fi
+    if [[ ${#val} -gt $maxlen ]]; then WARN "too long — max $maxlen characters"; continue; fi
+    if [[ "$val" =~ [[:space:]] ]]; then WARN "no spaces allowed"; continue; fi
+    break
+  done
+  eval "$var=\"\$val\""
+}
 
 # ----------------------------------------------------- preflight
 command -v unzip >/dev/null || true  # installed below if missing
@@ -206,13 +228,16 @@ EOF
 chmod 440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null 2>&1 || rm -f "$SUDOERS_FILE"
 
-# Default hotspot config (never clobber an existing wifi.json).
+# Rescue-hotspot password: asked during install unless WIFI_PASSWORD is preset.
+ask_password WIFI_PASSWORD "Rescue-hotspot password (8-63 chars, no spaces): " 8 63
+
+# Hotspot config (never clobber an existing wifi.json).
 if [[ ! -f "$APP_DIR/wifi.json" ]]; then
   cat > "$APP_DIR/wifi.json" << EOF
 {
   "enabled": true,
   "ssid": "PhotoFrame-Setup",
-  "password": "changeme12345678",
+  "password": "$WIFI_PASSWORD",
   "ip": "192.168.42.1"
 }
 EOF
@@ -323,6 +348,9 @@ else
   WARN "Samba configuration check failed (testparm) — the share may not work"
 fi
 
+# Samba share password: asked during install unless SMB_PASSWORD is preset.
+ask_password SMB_PASSWORD "Samba password for the photos share (8-63 chars, no spaces): " 8 63
+
 # Set the Samba password (add if the user does not exist yet)
 if pdbedit -L 2>/dev/null | awk '{print $1}' | grep -qx "$SMB_USER"; then
   LOG "Setting Samba password for existing user $SMB_USER"
@@ -355,7 +383,7 @@ $(printf '\033[1;32m')Photo Frame installed.$(printf '\033[0m')
   Kiosk     : photo-frame-kiosk.service (user: $KIOSK_USER, URL: $KIOSK_URL)
   Screens   : screen always on (xset keep-awake + logind IdleAction=ignore)
   Samba     : share "$SMB_SHARE" → $APP_DIR/photos (user: $SMB_USER)
-              (default password "changeme" — change after first use)
+              (password set during install; to change: sudo smbpasswd $SMB_USER)
 
 Useful commands (as $KIOSK_USER):
   journalctl --user -u photo-frame-kiosk.service -f
@@ -367,8 +395,8 @@ The config server log:
 Notes:
   - The kiosk requires $KIOSK_USER to have a graphical session (auto-login or
     a GUI login) — otherwise it starts on that login.
-  - Samba share "$SMB_SHARE" exposes $APP_DIR/photos. The default password is
-    "changeme" — change it after first use: sudo smbpasswd $SMB_USER
+  - Samba share "$SMB_SHARE" exposes $APP_DIR/photos. Its password was set during
+    install; to change it later: sudo smbpasswd $SMB_USER
   - The screen is kept on by the kiosk unit (xset) and a logind drop-in
     (/etc/systemd/logind.conf.d/photo-frame.conf). The logind drop-in takes
     effect on the next boot, or after systemd-logind is restarted (which may
