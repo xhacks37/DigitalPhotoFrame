@@ -12,7 +12,7 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 
 ## Features
 
-- 🚫 **Photo upload is disabled** — drop files into the `photos/` folder yourself, or re-enable uploads by setting `ALLOW_PHOTO_UPLOAD=1` in the server's environment (then JPEG/PNG/GIF/WebP up to 25 MB each are stored under `photos/`, auto-rotated on ingest, and exposed read-only at `/photos`).
+- 📥 **Photos arrive over Samba** — drop image files onto the frame's `photos` share (`\\<frame-host>\photos`, set up by the installer); there is no web upload. Files are served read-only under `/photos`.
 - 🔄 **Playback control** — time between photos, screen rotation (0°/90°/180°/270°), and a folder filter that limits which subfolders of `photos/` are shown
 - 🖥️ **Multiple displays** — duplicate the master into extra screens (`/display?d=2`, …); each can get its own name, interval and rotation
 - 🔁 **Kiosk mode** — systemd services keep the server running and launch the browser fullscreen with the screen always-on (see `install-photo-frame.sh`)
@@ -21,7 +21,7 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 ## Quick start (manual)
 
 ```bash
-npm ci            # installs express, multer, socket.io
+npm ci            # installs express, socket.io
 npm start         # = node server.js  → https://localhost/  (port 443; the browser warns about
                   #   the self-signed cert — see below, or use http://localhost:3737/)
 ```
@@ -67,7 +67,7 @@ All live next to `server.js`:
 | `/` | admin web UI |
 | `/display?d=N` | slideshow screen for display N (default: master) |
 | `/current.jpg` | the current photo, no-cache — handy for status widgets |
-| `/api/photos` (`POST`) · `/photos/*` | photo uploads (disabled unless `ALLOW_PHOTO_UPLOAD=1`; answers 403 otherwise) / browse read-only |
+| `/photos/*` | browse photos read-only — they arrive over the Samba share, there is no web upload endpoint |
 | `/api/settings`, `/api/displays…`, `/api/folders` | playback + display management |
 | `/api/wifi/status`, `scan`, `connect`, `hotspot` | Wi-Fi panel backend — details in [`WIFI.md`](WIFI.md) |
 

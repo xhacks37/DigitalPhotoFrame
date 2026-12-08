@@ -6,7 +6,8 @@
  *   (self-signed cert auto-generated in certs/, see tls.js). A plain-HTTP
  *   compatibility endpoint stays alive on HTTP_PORT (default 3737) so existing
  *   kiosk URLs and bookmarks keep working.
- * - Photo uploads are DISABLED by default; set ALLOW_PHOTO_UPLOAD=1 to re-enable
+ * - There is no web upload: photos arrive on the machine through the Samba share
+ *   that install-photo-frame.sh exposes at photos/ (see README).
  * - Tracks the current photo (current.json)
  * - Tracks playback settings (settings.json: interval + rotation + folder filter)
  *
@@ -20,7 +21,6 @@
  * The config UI only writes photos and JSON files.
  */
 const express = require('express');
-const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -33,9 +33,6 @@ const CURRENT_FILE = path.join(APP_DIR, 'current.json');
 const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
 const PORT = Number(process.env.PORT || 443); // HTTPS by default; $PORT overrides
 const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const MAX_UPLOAD = 25 * 1024 * 1024; // 25 MiB
-// Photo upload is off by default (see README); set ALLOW_PHOTO_UPLOAD=1 to re-enable it.
-const UPLOAD_ENABLED = process.env.ALLOW_PHOTO_UPLOAD === '1';
 const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
 const ALLOWED_ROTATIONS = new Set([0, 90, 180, 270]);
 
@@ -411,68 +408,6 @@ function solvePhotos() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-// ---------------------------------------------------------- EXIF normalize
-// Detect display_orientation with ffprobe; only re-encode when a photo is
-// tagged with a rotation. No-op (original bytes) when ffprobe is unavailable.
-function detectOrientation(file) {
-  try {
-    const out = execFileSync(
-      'ffprobe',
-      ['-v', 'error', '-show_entries', 'side_data=display_orientation', '-of', 'csv=p=0', file],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    ).trim();
-    const n = Number(out);
-    return Number.isInteger(n) && n >= 1 && n <= 8 ? n : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function normalizeOrientation(file) {
-  try {
-    const orientation = detectOrientation(file);
-    if (orientation === 1) return file;
-    const ext = path.extname(file).toLowerCase() || '.jpg';
-    const target = file + '.normalized' + ext;
-    execFileSync(
-      'ffmpeg',
-      ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-vf', 'auto_rotate', target],
-      { stdio: ['ignore', 'ignore', 'ignore'] }
-    );
-    fs.renameSync(target, file);
-  } catch (err) {
-    console.warn('EXIF normalization skipped for ' + path.basename(file) + ': ' + err.message);
-  }
-  return file;
-}
-
-// ------------------------------------------------------------------ photos
-// Files are stored directly in PHOTOS_DIR with timestamped names.
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, PHOTOS_DIR);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-    const base = path
-      .basename(file.originalname, ext)
-      .replace(/[^a-zA-Z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'photo';
-    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: { fileSize: MAX_UPLOAD },
-  fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (ALLOWED_EXT.has(ext)) cb(null, true);
-    else cb(new Error('Only JPEG/PNG/GIF/WebP photos are allowed'));
-  },
-});
-
 // ---------------------------------------------------------------- routes
 app.get('/api/photos', (req, res) => {
   scanRootForNewPhotos();
@@ -612,28 +547,6 @@ app.post('/api/displays/:id/current', (req, res) => {
     return res.status(400).json({ error: e.message });
   }
   res.json(displayView(d));
-});
-
-app.post('/api/photos', (req, res) => {
-  if (!UPLOAD_ENABLED) return res.status(403).json({ error: 'Photo upload is disabled on this frame.' });
-  upload.single('photo')(req, res, (err) => {
-    if (err) {
-      const isSize = /file too large/i.test(err.message);
-      return res.status(isSize ? 413 : 400).json({
-        error: isSize ? 'Photo is too large (max 25 MiB)' : err.message,
-      });
-    }
-    if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
-    const filePath = normalizeOrientation(req.file.path);
-    const rel = path.basename(req.file.filename);
-    const name = path.basename(req.file.filename, path.extname(req.file.filename)).replace(/^(\d{13,}-[a-z0-9]{6}-)+/, '');
-    broadcastLibrary();
-    res.status(201).json({
-      id: rel,
-      name,
-      size: fs.statSync(filePath).size,
-    });
-  });
 });
 
 app.delete('/api/photos/:id', (req, res) => {

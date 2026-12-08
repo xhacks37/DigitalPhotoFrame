@@ -154,7 +154,7 @@ $('interval').addEventListener('change', () => autoSave(true));
 $('rotationSelect').addEventListener('change', () => autoSave(true));
 $('folderSelect').addEventListener('change', () => queueAutoSave(300));
 
-// Photo upload is disabled on this frame — the server returns 403 for POST /api/photos.
+// Photos arrive over the Samba share (see README); there is no web upload.
 const shot = document.getElementById('shot-input');
 if (shot) shot.addEventListener('change', () => refresh());
 
