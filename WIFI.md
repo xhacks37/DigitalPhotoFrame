@@ -51,8 +51,9 @@ shows a warning — everything else keeps working.
   so the trust prompt works there too.
 
 Change these from the panel (**Save hotspot settings**). The server recreates the
-NetworkManager connection `PhotoFrame-AP` with `autoconnect=no`, a manual IPv4
-address, and WPA2-PSK, so the AP only ever starts when the watchdog wants it.
+NetworkManager connection `PhotoFrame-AP` with `autoconnect=no`, a NetworkManager **shared** IPv4 setup (built-in DHCP
+server serving clients at `192.168.42.x`), and WPA2-PSK, so the AP only ever
+starts when the watchdog wants it.
 
 ## API (for scripting)
 
