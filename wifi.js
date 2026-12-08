@@ -336,7 +336,7 @@ function connectWifi(ssid, password) {
     'ipv4.method', 'auto',
     'connection.autoconnect', 'yes',
   ];
-  if (pw) addArgs.push('802-11-wireless.secure-key-mgmt', 'wpa-psk', 'wifi-sec.psk', pw);
+  if (pw) addArgs.push('wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', pw);
 
   const add = runNm(addArgs);
   if (!add.ok) {
