@@ -33,6 +33,17 @@ const { certAvailable } = require('./tls');
 
 // Panel URL as shown in the UI/API: HTTPS on port 443 by default (self-signed
 // cert, auto-generated — see tls.js); plain HTTP otherwise.
+// Best-effort live IPv4 of the interface (read-only; no root needed). NM's
+// "shared" hotspot picks 10.42.x on its own, which can differ from cfg.ip.
+function liveIp(iface) {
+  const res = spawnSync('ip', ['-4', '-o', 'addr', 'show', iface], { encoding: 'utf8' });
+  if (!res.error && res.status === 0) {
+    const m = res.stdout.match(/inet (\d+\.\d+\.\d+)\/\d+/);
+    return m ? m[1] : null;
+  }
+  return null;
+}
+
 function panelUrl(ip) {
   const port = Number(process.env.PORT || 443);
   if (!certAvailable()) return `http://${ip}:${port}/`;
@@ -216,9 +227,18 @@ function infraSsid() {
   const acts = activeConnections().filter((c) => c.type === '802-11-wireless' && c.name !== HOTSPOT_CON_NAME);
   if (!acts.length) return null;
   const name = acts[0].name;
-  // connection name is not always the SSID; read the real one
-  const ssidRes = runNm(['connection', 'show', name, '-g', '802-11-wireless.ssid']);
-  return (ssidRes.ok && ssidRes.stdout.trim() !== '') ? ssidRes.stdout.trim() : name;
+  // connection name is not always the SSID; read the real one. Note: nmcli's
+  // -g must come BEFORE the positional arguments or it is silently ignored
+  // (which returns the full property dump, not just the SSID). Right after
+  // activation NetworkManager can transiently fail this query, so retry
+  // briefly before falling back to the raw connection name — a caller must
+  // treat that fallback as "not yet confirmed".
+  for (let i = 0; i < 4; i++) {
+    const ssidRes = runNm(['-g', '802-11-wireless.ssid', 'connection', 'show', name]);
+    if (ssidRes.ok && ssidRes.stdout.trim() !== '') return ssidRes.stdout.trim();
+    awaitSleep(250);
+  }
+  return name;
 }
 
 function statusSnapshot() {
@@ -236,9 +256,9 @@ function statusSnapshot() {
     mode: infra ? 'infrastructure' : (apRunning ? 'ap' : 'offline'),
     apSsid: cfg.ssid,
     apPassword: cfg.password,
-    apIp: cfg.ip,
+    apIp: apRunning ? (liveIp(iface) || cfg.ip) : cfg.ip,
     hotspotEnabled: !!cfg.enabled,
-    apUrl: panelUrl(cfg.ip),
+    apUrl: panelUrl(apRunning ? (liveIp(iface) || cfg.ip) : cfg.ip),
     apRunning,
     infraSsid: infra,
     privileged: !!privilegedCache,
@@ -351,12 +371,17 @@ function connectWifi(ssid, password) {
     return { ok: false, error: 'Could not connect to that network (SSID or password wrong?). ' + (up.stderr || up.stdout).trim().split(/\r?\n/)[0] };
   }
 
-  // Confirm the device really landed on the requested SSID.
+  // Confirm the device really landed on the requested SSID. While NM is still
+  // settling, infraSsid() may transiently return the raw connection name as a
+  // fallback; treat that as "not yet confirmed" and keep polling instead of
+  // deleting a working connection over an unverified read.
   let gotSsid = null;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 40; i++) {
     awaitSleep(500);
     const cur = infraSsid();
-    if (cur) { gotSsid = cur; break; }
+    if (!cur) continue;                        // no Wi-Fi active yet
+    if (cur === ssidStr) { gotSsid = cur; break; }   // landed on target
+    if (cur !== conName) { gotSsid = cur; break; }   // landed elsewhere
   }
   if (!gotSsid || gotSsid !== ssidStr) {
     runNm(['connection', 'delete', conName, '--force']); // remove the broken profile
