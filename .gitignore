@@ -20,3 +20,6 @@ certs/
 
 # Live WiFi config — holds the rescue-hotspot password chosen at install; never commit
 wifi.json
+
+# Runtime collection manifest (albums.json) — regenerated on the machine, not versioned
+albums.json

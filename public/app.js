@@ -1,6 +1,6 @@
 // Photo Frame config panel
 const $ = (id) => document.getElementById(id);
-const state = { photos: [], settings: { interval: 10, rotation: 0, folderFilter: '' }, folders: [] };
+const state = { photos: [], settings: { interval: 10, rotation: 0, folderFilter: '' }, folders: [], albums: [] };
 
 function selectedFolder() {
   const sel = $('folderSelect');
@@ -107,6 +107,153 @@ function populateFolderSelect() {
   sel.innerHTML = html;
 }
 
+// ---------------------------------------------------------------- collections
+// Albums are logical groupings of photo paths (server-side albums.json). No
+// copies, no moves — tick library entries in, point a display at them.
+const openAlbumBoxes = new Set(); // which collection's member panel is expanded
+
+function collectionStatus(msg, isError) {
+  const s = $('collectionStatus');
+  if (!s) return;
+  s.textContent = msg || '';
+  s.classList.toggle('error', !!isError);
+}
+
+async function loadAlbums() {
+  try {
+    const data = await dapi('/api/albums', 'GET');
+    state.albums = data.albums || [];
+  } catch (e) {
+    toast('Could not load collections: ' + e.message, true);
+    return;
+  }
+  renderCollections();
+  if (state.displays && state.displays.length) renderDisplays(); // keep display dropdowns in sync
+}
+
+function collectionKey() {
+  const albumSig = JSON.stringify(state.albums.map((a) => [a.id, a.name, a.photoIds]));
+  return albumSig + '|' + (state.photos ? state.photos.length : 0);
+}
+
+function renderCollections() {
+  const list = $('collectionList');
+  if (!list) return;
+  const key = collectionKey();
+  if (list.dataset.key === key) return; // don't rebuild while the user is working
+  list.dataset.key = key;
+  list.innerHTML = '';
+
+  if (!state.albums.length) {
+    const p = document.createElement('p');
+    p.className = 'tag-empty';
+    p.textContent = 'No collections yet — create one below, then tick photos to add them.';
+    list.appendChild(p);
+    return;
+  }
+
+  for (const a of state.albums) {
+    const row = document.createElement('div');
+    row.className = 'collection-row';
+
+    const nameIn = document.createElement('input');
+    nameIn.type = 'text';
+    nameIn.className = 'collection-name';
+    nameIn.value = a.name;
+    nameIn.title = 'Rename collection — press Enter to save';
+    nameIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') nameIn.blur(); });
+    nameIn.addEventListener('change', () => renameCollection(a.id, nameIn.value));
+
+    const count = document.createElement('span');
+    count.className = 'collection-count';
+    count.textContent = a.photoIds.length + ' photo' + (a.photoIds.length === 1 ? '' : 's');
+
+    const togBtn = document.createElement('button');
+    togBtn.type = 'button';
+    togBtn.className = 'btn';
+    const box = document.createElement('div');
+    box.className = 'collection-members-box';
+    if (openAlbumBoxes.has(a.id)) { box.hidden = false; buildMemberList(box, a); }
+    else box.hidden = true;
+    togBtn.textContent = box.hidden ? 'Members ▾' : 'Members ▴';
+    togBtn.addEventListener('click', () => {
+      if (box.hidden) { openAlbumBoxes.add(a.id); box.hidden = false; buildMemberList(box, a); }
+      else { openAlbumBoxes.delete(a.id); box.hidden = true; }
+      togBtn.textContent = box.hidden ? 'Members ▾' : 'Members ▴';
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn';
+    delBtn.textContent = '×';
+    delBtn.title = 'Delete collection — the photos themselves stay in the folder';
+    delBtn.addEventListener('click', () => {
+      if (!confirm('Delete collection “' + a.name + '? The photos stay in the folder.')) return;
+      deleteCollection(a.id);
+    });
+
+    row.append(nameIn, count, togBtn, delBtn, box);
+    list.appendChild(row);
+  }
+}
+
+function buildMemberList(box, album) {
+  box.dataset.built = '1';
+  box.innerHTML = '';
+  if (!state.photos.length) {
+    const p = document.createElement('p');
+    p.className = 'tag-empty';
+    p.textContent = 'No photos in the library yet — drop some via the Samba share.';
+    box.appendChild(p);
+    return;
+  }
+  const member = new Set(album.photoIds || []);
+  for (const p of state.photos) {
+    const label = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = member.has(p.id);
+    cb.dataset.id = p.id;
+    cb.addEventListener('change', () => setMembership(album.id, [...box.querySelectorAll('input:checked')].map((el) => el.dataset.id)));
+    const nameEl = document.createElement('span');
+    nameEl.textContent = p.name;
+    const pathEl = document.createElement('span');
+    pathEl.className = 'm-path';
+    pathEl.title = p.id;
+    pathEl.textContent = p.id;
+    label.append(cb, nameEl, pathEl);
+    box.appendChild(label);
+  }
+}
+
+async function createCollection(name) {
+  try {
+    await dapi('/api/albums', 'POST', { name: (name || '').trim() });
+    const inp = $('newCollectionName');
+    if (inp) inp.value = '';
+    collectionStatus('Collection created');
+  } catch (e) { collectionStatus(e.message, true); return; }
+  loadAlbums();
+}
+
+async function renameCollection(id, name) {
+  try { await dapi('/api/albums/' + id, 'PUT', { name }); collectionStatus('Renamed'); }
+  catch (e) { collectionStatus(e.message, true); return; }
+  loadAlbums();
+}
+
+async function deleteCollection(id) {
+  try { await dapi('/api/albums/' + id, 'DELETE'); collectionStatus('Collection deleted — the photos are still in the folder'); }
+  catch (e) { collectionStatus(e.message, true); return; }
+  loadAlbums();
+}
+
+async function setMembership(id, photoIds) {
+  try { await dapi('/api/albums/' + id, 'PUT', { photoIds }); collectionStatus('Members updated'); }
+  catch (e) { collectionStatus(e.message, true); return; }
+  loadAlbums();
+}
+
 // Smooth auto-save: reads the current fields, validates, and pushes to the server.
 const autoSaveState = $('autoSaveState');
 let autoSaveTimer = null;
@@ -161,6 +308,8 @@ if (shot) shot.addEventListener('change', () => refresh());
 setInterval(refresh, 5000);
 refresh();
 loadFolders();
+loadAlbums();
+setInterval(loadAlbums, 5000);
 
 // ---- displays (independent screens) ----
 state.displays = [];
@@ -282,6 +431,19 @@ function renderDisplays() {
     folderIn.addEventListener('change', () => saveDisplay(d.id, { folderFilter: folderIn.value }));
     f4.appendChild(folderIn);
 
+    const f5 = document.createElement('div');
+    f5.className = 'field';
+    f5.innerHTML = '<label>Collection</label><small>Overrides the folder filter when set.</small>';
+    const collSel = document.createElement('select');
+    let collHtml = '<option value="">Folder filter only</option>';
+    for (const a of state.albums || []) {
+      collHtml += '<option value="' + a.id + '"' + (String(a.id) === d.collection ? ' selected' : '') + '>' + a.name + '</option>';
+    }
+    collSel.innerHTML = collHtml;
+    if (isMirror) { collSel.disabled = true; collSel.title = 'Shared with ' + (d.masterName || 'master'); }
+    else collSel.addEventListener('change', () => saveDisplay(d.id, { collection: collSel.value }));
+    f5.appendChild(collSel);
+
     const cur = document.createElement('div');
     cur.className = 'field display-current';
     cur.innerHTML = '<label>Showing</label><span class="display-current-name"></span>';
@@ -331,7 +493,7 @@ function renderDisplays() {
       btns.appendChild(delBtn);
     }
 
-    row.append(f1, f2, f3, f4, cur, btns);
+    row.append(f1, f2, f3, f4, f5, cur, btns);
     list.appendChild(row);
   }
 }

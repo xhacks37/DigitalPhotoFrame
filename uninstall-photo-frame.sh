@@ -34,7 +34,7 @@
 #   --remove-photos            ALSO delete photos/ — irreversibly destructive;
 #                             always requires typing "DELETE PHOTOS", even with --yes
 #   --keep-config              also keep settings.json, current.json,
-#                             displays.json and wifi.json next to the photos
+#                             displays.json, albums.json and wifi.json next to the photos
 #   SERVER_USER / KIOSK_USER / SMB_USER / SMB_SHARE  override if you installed
 #                                with non-defaults (same names as the installer)
 #
@@ -169,7 +169,7 @@ if [[ -d "$APP_DIR" ]]; then
   LOG "Deleting everything from $APP_DIR except photos/$keep_note"
   excl=(-name photos)
   if [[ "$KEEP_CONFIG" -eq 1 ]]; then
-    excl+=(-name settings.json -name current.json -name displays.json -name wifi.json)
+    excl+=(-name settings.json -name current.json -name displays.json -name albums.json -name wifi.json)
   fi
   find "$APP_DIR" -mindepth 1 -maxdepth 1 ! "${excl[@]}" -exec rm -rf {} +
 fi

@@ -9,8 +9,8 @@
 # What it does:
 #   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync)
 #   2. Clones the app from GitHub into /opt/photo-frame. Existing data is
-#      preserved: photos/, settings.json, current.json, displays.json and
-#      wifi.json are NOT overwritten — re-runs refresh code while keeping
+#      preserved: photos/, settings.json, current.json, displays.json,
+#      albums.json and wifi.json are NOT overwritten — re-runs refresh code while keeping
 #      your setup intact. The repository must contain the src files:
 #      package.json (required), package-lock.json, server.js, public/, ...
 #   3. Installs npm packages (npm ci when a lockfile is present)
@@ -132,6 +132,7 @@ mkdir -p "$APP_DIR" "$APP_DIR/photos" "$APP_DIR/public"
 # Data files are never overwritten; code comes from the GitHub clone.
 rsync -a --exclude '.git/' --exclude 'node_modules/' --exclude 'photos/' \
   --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
+  --exclude 'albums.json' \
   --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
   "$SRC_DIR/" "$APP_DIR/"
 
@@ -371,7 +372,7 @@ cat << EOF
 
 $(printf '\033[1;32m')Photo Frame installed.$(printf '\033[0m')
   App files : $APP_DIR
-  Data      : photos/, settings.json, current.json and displays.json were preserved
+  Data      : photos/, settings.json, current.json, displays.json and albums.json were preserved
   Server    : photo-frame.service (user: $SERVER_USER, port: $PORT)
   Kiosk     : photo-frame-kiosk.service (user: $KIOSK_USER, URL: $KIOSK_URL)
   Screens   : screen always on (xset keep-awake + logind IdleAction=ignore)

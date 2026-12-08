@@ -50,6 +50,23 @@ How filtering decides what plays:
 - Picking a folder in the admin UI plays that folder **and everything below it**, so one tidy folder can hold several years at once — e.g. set the filter to `trips/portugal-2025` and only that trip's photos show.
 - Each registered display can get its **own** folder filter (e.g. dedicate a second screen to `family/birthdays`). Mirrored displays always follow the master instead — change what they show by editing the master.
 
+### Collections (group photos into themed sets)
+
+A folder filter selects a *physical* subtree of `photos/`; **collections** are logical groupings
+of photo paths kept server-side in `albums.json` — no copies, no moves. Create one on the admin
+UI (*Collections* card), tick the photos you want, then point any display at it with that
+display's **Collection** dropdown, which overrides its folder filter.
+
+- Members are references, so moving or renaming files over the Samba share follows them into
+  the collection; if exactly one same-named photo appears anywhere in the tree it is re-homed,
+  while genuinely ambiguous moves leave the member listed until they can be resolved safely.
+- Removed photos drop out of collections automatically.
+- Mirrored displays follow their master's collection — change what they show by editing the master.
+
+API: `GET/POST /api/albums` and `PUT/DELETE /api/albums/:id` (rename with `{name}`;
+membership/reorder with `{photoIds:[...]}`). A display gets a collection via
+`PUT /api/displays/:id` with `{collection:"<album id>"}`; send `""` to clear it.
+
 A few practical notes:
 
 - The admin library lists files **newest-modified first**, so recent drops sit at the top; date-prefix your folder names (`2025/`, `holidays-winter/`) to keep anything browsable.
@@ -106,7 +123,8 @@ All live next to `server.js`:
 | File | Contents |
 | --- | --- |
 | `settings.json` | global playback defaults: `interval`, `rotation`, `folderFilter` |
-| `displays.json` | registered displays (master is always id 1); each has name, interval, rotation, folder filter, group |
+| `displays.json` | registered displays (master is always id 1); each has name, interval, rotation, folder filter, collection, group |
+| `albums.json` | collections: name + ordered list of photo-path references per collection — managed from the admin UI, never edited by hand |
 | `current.json` | id of the photo currently showing on the master |
 | `wifi.json` | rescue-hotspot config (`enabled`, `ssid`, `password`, `ip`) — edit from the admin UI or see [`WIFI.md`](WIFI.md) |
 
