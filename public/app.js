@@ -154,20 +154,7 @@ $('interval').addEventListener('change', () => autoSave(true));
 $('rotationSelect').addEventListener('change', () => autoSave(true));
 $('folderSelect').addEventListener('change', () => queueAutoSave(300));
 
-$('file-input').addEventListener('change', async (e) => {
-  const files = Array.from(e.target.files);
-  e.target.value = '';
-  for (const f of files) {
-    const fd = new FormData();
-    fd.append('photo', f, f.name);
-    try {
-      await api('/api/photos', { method: 'POST', body: fd });
-      toast('Added "' + f.name + '"');
-    } catch (err) { toast(err.message, true); }
-  }
-  refresh();
-  loadFolders(); // Refresh folder list after upload
-});
+// Photo upload is disabled on this frame — the server returns 403 for POST /api/photos.
 const shot = document.getElementById('shot-input');
 if (shot) shot.addEventListener('change', () => refresh());
 

@@ -6,7 +6,7 @@
  *   (self-signed cert auto-generated in certs/, see tls.js). A plain-HTTP
  *   compatibility endpoint stays alive on HTTP_PORT (default 3737) so existing
  *   kiosk URLs and bookmarks keep working.
- * - Uploads photos (auto-rotated to the correct orientation on ingest)
+ * - Photo uploads are DISABLED by default; set ALLOW_PHOTO_UPLOAD=1 to re-enable
  * - Tracks the current photo (current.json)
  * - Tracks playback settings (settings.json: interval + rotation + folder filter)
  *
@@ -34,6 +34,8 @@ const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
 const PORT = Number(process.env.PORT || 443); // HTTPS by default; $PORT overrides
 const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 const MAX_UPLOAD = 25 * 1024 * 1024; // 25 MiB
+// Photo upload is off by default (see README); set ALLOW_PHOTO_UPLOAD=1 to re-enable it.
+const UPLOAD_ENABLED = process.env.ALLOW_PHOTO_UPLOAD === '1';
 const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
 const ALLOWED_ROTATIONS = new Set([0, 90, 180, 270]);
 
@@ -613,6 +615,7 @@ app.post('/api/displays/:id/current', (req, res) => {
 });
 
 app.post('/api/photos', (req, res) => {
+  if (!UPLOAD_ENABLED) return res.status(403).json({ error: 'Photo upload is disabled on this frame.' });
   upload.single('photo')(req, res, (err) => {
     if (err) {
       const isSize = /file too large/i.test(err.message);

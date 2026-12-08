@@ -1,18 +1,18 @@
 # Digital Photo Frame
 
-A self-hosted digital photo frame for an ordinary desktop machine. A small Node.js server stores and serves your photos, a web UI lets you upload and configure everything, and any screen can show the slideshow by pointing a browser at it — with built-in Wi-Fi setup and a rescue hotspot if the machine ever drops off the network.
+A self-hosted digital photo frame for an ordinary desktop machine. A small Node.js server stores and serves your photos, a web UI lets you configure everything, and any screen can show the slideshow by pointing a browser at it — with built-in Wi-Fi setup and a rescue hotspot if the machine ever drops off the network.
 
 Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The server itself runs anywhere Node.js does; any browser can drive a screen, so no X11/Xorg is required.
 
 ## How it works
 
-- **`server.js`** — the config server. Serves HTTPS on port `443` by default (`$PORT` overrides); a plain-HTTP compatibility endpoint stays alive on `3737` (`$HTTP_PORT`) so old kiosk URLs and bookmarks keep working. It serves the admin web UI at `/`, uploads photos, tracks playback state in small JSON files next to itself, and drives displays live over Socket.IO.
+- **`server.js`** — the config server. Serves HTTPS on port `443` by default (`$PORT` overrides); a plain-HTTP compatibility endpoint stays alive on `3737` (`$HTTP_PORT`) so old kiosk URLs and bookmarks keep working. It serves the admin web UI at `/`, tracks playback state in small JSON files next to itself, and drives displays live over Socket.IO.
 - **`public/display.html`** — the slideshow screen. Open it on any display device (`/display?d=<id>`); it syncs photo changes with the server in real time. Non-master displays hide fullscreen controls; the master (display id 1) is the kiosk screen.
-- **`public/index.html` + `app.js`** — the admin UI: upload photos, playback settings, Wi-Fi panel, display management.
+- **`public/index.html` + `app.js`** — the admin UI: playback settings, Wi-Fi panel, display management.
 
 ## Features
 
-- 📤 **Upload & rotate** — JPEG/PNG/GIF/WebP up to 25 MB each; photos are stored under `photos/` and exposed read-only at `/photos`
+- 🚫 **Photo upload is disabled** — drop files into the `photos/` folder yourself, or re-enable uploads by setting `ALLOW_PHOTO_UPLOAD=1` in the server's environment (then JPEG/PNG/GIF/WebP up to 25 MB each are stored under `photos/`, auto-rotated on ingest, and exposed read-only at `/photos`).
 - 🔄 **Playback control** — time between photos, screen rotation (0°/90°/180°/270°), and a folder filter that limits which subfolders of `photos/` are shown
 - 🖥️ **Multiple displays** — duplicate the master into extra screens (`/display?d=2`, …); each can get its own name, interval and rotation
 - 🔁 **Kiosk mode** — systemd services keep the server running and launch the browser fullscreen with the screen always-on (see `install-photo-frame.sh`)
@@ -67,7 +67,7 @@ All live next to `server.js`:
 | `/` | admin web UI |
 | `/display?d=N` | slideshow screen for display N (default: master) |
 | `/current.jpg` | the current photo, no-cache — handy for status widgets |
-| `/api/photos` (`POST`) · `/photos/*` | upload photos / browse them read-only |
+| `/api/photos` (`POST`) · `/photos/*` | photo uploads (disabled unless `ALLOW_PHOTO_UPLOAD=1`; answers 403 otherwise) / browse read-only |
 | `/api/settings`, `/api/displays…`, `/api/folders` | playback + display management |
 | `/api/wifi/status`, `scan`, `connect`, `hotspot` | Wi-Fi panel backend — details in [`WIFI.md`](WIFI.md) |
 
