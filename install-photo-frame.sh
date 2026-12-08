@@ -4,13 +4,14 @@
 # Ubuntu 26.04 (with the built-in Firefox as the screen display).
 #
 # Usage:
-#   sudo bash install-photo-frame.sh /path/to/photo-frame-src.zip
+#   sudo bash install-photo-frame.sh [branch-or-tag]
 #
 # What it does:
-#   1. Installs OS dependencies (nodejs, npm, firefox, unzip, rsync)
-#   2. Unpacks the src zip into /opt/photo-frame. Existing data is preserved:
-#      photos/, settings.json, current.json, displays.json and wifi.json are NOT
-#      overwritten. The zip is expected to contain the src files only:
+#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync)
+#   2. Clones the app from GitHub into /opt/photo-frame. Existing data is
+#      preserved: photos/, settings.json, current.json, displays.json and
+#      wifi.json are NOT overwritten — re-runs refresh code while keeping
+#      your setup intact. The repository must contain the src files:
 #      package.json (required), package-lock.json, server.js, public/, ...
 #   3. Installs npm packages (npm ci when a lockfile is present)
 #   4. Installs the config server as photo-frame.service (user: dpf / default SERVER_USER)
@@ -36,21 +37,22 @@
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
 #   SMB_PASSWORD Samba share password             (asked at install; preset to skip the prompt)
 #   SMB_SHARE    Samba share name                 (default: photos)
+#   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
+#   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
 #
 # The script re-execs through sudo if needed.
 # ============================================================================
 set -euo pipefail
 
 APP_DIR=/opt/photo-frame
-ZIP="${1:-}"
+REPO_URL="${REPO_URL:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
+REPO_REF="${REPO_REF:-main}"
 
-if [[ -z "$ZIP" || ! -f "$ZIP" ]]; then
-  echo "Usage: sudo bash $0 ./photo-frame.zip" >&2
-  exit 1
-fi
+# Optional first argument: branch or tag to install (overrides REPO_REF).
+if [[ -n "${1:-}" ]]; then REPO_REF="$1"; fi
 
 if [[ "$(id -u)" != "0" ]]; then
-  exec sudo bash "$0" "$ZIP"
+  exec sudo bash "$0" "$@"
 fi
 
 SERVER_USER="${SERVER_USER:-dpf}"
@@ -88,27 +90,8 @@ ask_password() {
 }
 
 # ----------------------------------------------------- preflight
-command -v unzip >/dev/null || true  # installed below if missing
-
 STAGE="$(mktemp -d /tmp/photo-frame-src.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
-
-# ----------------------------------------------------- unpack
-LOG "Unpacking $ZIP"
-unzip -q "$ZIP" -d "$STAGE"
-cd "$STAGE"
-
-# Flatten: if the zip contains a single top-level directory, that is the root.
-top_dirs=$(find . -maxdepth 1 -mindepth 1 -type d)
-top_files=$(find . -maxdepth 1 -mindepth 1 -type f)
-if [[ -n "$top_dirs" && -z "$top_files" ]]; then
-  dirs=$(echo "$top_dirs" | wc -l)
-  [[ "$dirs" -eq "1" ]] || die "zip must contain either files at the root or a single top-level directory"
-  LOG "Using top-level directory: $top_dirs"
-  cd "$top_dirs"
-fi
-
-[[ -f package.json ]] || die "no package.json found in the zip — the src files must include it"
 
 # ----------------------------------------------------- users
 for u in "$SERVER_USER" "$KIOSK_USER"; do
@@ -119,10 +102,10 @@ for u in "$SERVER_USER" "$KIOSK_USER"; do
 done
 
 # ----------------------------------------------------- dependencies
-LOG "Installing system dependencies (nodejs, npm, firefox, rsync, unzip)"
+LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y unzip rsync nodejs npm firefox x11-utils samba
+apt-get install -y rsync nodejs npm firefox x11-utils samba git
 
 FIREFOX_BIN="$(command -v firefox || true)"
 if [[ -z "$FIREFOX_BIN" ]]; then
@@ -130,21 +113,31 @@ if [[ -z "$FIREFOX_BIN" ]]; then
   FIREFOX_BIN=/usr/bin/firefox
 fi
 
+# ----------------------------------------------------- fetch source from GitHub
+LOG "Cloning $REPO_URL (ref: $REPO_REF)"
+command -v git >/dev/null 2>&1 || die "git is not installed — run: apt-get install -y git"
+if ! git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$STAGE"; then
+  die "could not clone $REPO_URL at ref '$REPO_REF' — check the network, REPO_URL or REPO_REF"
+fi
+cd "$STAGE"
+
+[[ -f package.json ]] || die "no package.json found in $REPO_URL @ $REPO_REF"
+
 # ----------------------------------------------------- overlay
-LOG "Copying src files into $APP_DIR"
+LOG "Copying files from the clone into $APP_DIR"
 SRC_DIR="$(pwd)"
 
 mkdir -p "$APP_DIR" "$APP_DIR/photos" "$APP_DIR/public"
 
-# Data files are never overwritten; src files come from the zip.
-rsync -a --exclude 'node_modules/' --exclude 'photos/' \
+# Data files are never overwritten; code comes from the GitHub clone.
+rsync -a --exclude '.git/' --exclude 'node_modules/' --exclude 'photos/' \
   --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
   --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
   "$SRC_DIR/" "$APP_DIR/"
 
-[[ -f "$APP_DIR/package.json" ]] || die "package.json not present after overlay — check the zip layout"
-[[ -f "$APP_DIR/server.js" ]]  || WARN "server.js not found in zip — the app will likely not start"
-[[ -d "$APP_DIR/public" ]]      || WARN "public/ not found in zip — the web UI will not be served"
+[[ -f "$APP_DIR/package.json" ]] || die "package.json not present after overlay — check REPO_URL contents"
+[[ -f "$APP_DIR/server.js" ]]  || WARN "server.js not found in repo — the app will likely not start"
+[[ -d "$APP_DIR/public" ]]      || WARN "public/ not found in repo — the web UI will not be served"
 
 chown -R "$SERVER_USER":"$SERVER_USER" "$APP_DIR"
 

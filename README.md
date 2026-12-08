@@ -31,13 +31,14 @@ Point a second browser window at `https://<this-machine>/display?d=1` (port 443 
 ## Installing on a frame machine (Ubuntu)
 
 ```bash
-sudo bash install-photo-frame.sh /path/to/photo-frame-src.zip
+sudo bash install-photo-frame.sh          # latest main
+sudo bash install-photo-frame.sh v1.2.0   # or any branch/tag (REPO_URL/REPO_REF can override)
 ```
 
 The installer:
 
-1. installs OS dependencies (nodejs, npm, firefox, unzip, rsync)
-2. unpacks the app into `/opt/photo-frame`, **preserving** `photos/` and the JSON config files on re-runs
+1. installs OS dependencies (nodejs, npm, firefox, git, rsync)
+2. clones the app from GitHub into `/opt/photo-frame`, **preserving** `photos/` and the JSON config files — re-runs refresh code while keeping your setup
 3. installs the config server as a systemd user service (`photo-frame.service`)
 4. installs a Firefox kiosk service that opens `https://127.0.0.1/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
 5. adds the Wi-Fi sudoers rule (`NOPASSWD: nmcli`) plus default hotspot settings in `wifi.json`
@@ -46,7 +47,7 @@ The installer:
 The installer **asks you for** the Samba share password and the rescue-hotspot
 password during setup (hidden input, 8–63 chars, no spaces) — there are no
 placeholder defaults. For unattended runs, preset them via environment instead:
-`SMB_PASSWORD=... WIFI_PASSWORD=... sudo bash install-photo-frame.sh app.zip`.
+`SMB_PASSWORD=... WIFI_PASSWORD=... sudo bash install-photo-frame.sh`.
 
 ## Configuration files
 
