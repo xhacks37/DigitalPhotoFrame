@@ -6,7 +6,8 @@
  * needs NetworkManager access. Two things make that work:
  *
  * 1. Privilege: install-photo-frame.sh installs /etc/sudoers.d/50-photo-frame-wifi,
- *    giving the server user passwordless `sudo nmcli ...`. We probe once at startup
+ *    giving the server user passwordless `sudo nmcli ...`. We probe at startup and
+ *    re-probe every 30s until it succeeds (NetworkManager may not be ready yet).
  *    and degrade with a clear error if the rule is missing (see WIFI.md for the
  *    manual setup).
  *
