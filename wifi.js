@@ -12,7 +12,7 @@
  *
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
- *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, password photoframe123,
+ *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, password changeme12345678,
  *    IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
  *    plain http on :3737 stays available for compatibility) and fix the
  *    network settings from the web UI. When the machine is back on a real network,
@@ -44,7 +44,7 @@ const HOTSPOT_CON_NAME = 'PhotoFrame-AP'; // stable NetworkManager connection na
 const DEFAULT_WIFI = {
   enabled: true,
   ssid: 'PhotoFrame-Setup',
-  password: 'photoframe123',
+  password: 'changeme12345678',
   ip: '192.168.42.1',
 };
 
