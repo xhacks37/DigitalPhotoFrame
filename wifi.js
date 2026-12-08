@@ -337,6 +337,14 @@ function connectWifi(ssid, password) {
   const iface = getIface();
   if (!iface) return { ok: false, error: 'No Wi-Fi interface found' };
   if (!ensurePrivileged()) return { ok: false, error: notPrivilegedError() };
+  // Quiet the fallback watchdog first so it can't restart the AP mid-connect,
+  // then switch any live hotspot off so wlp2s0 is free for `connection up`.
+  // Without this, connecting while the rescue AP is running deletes the old
+  // profile and then fails to take over the radio, stranding the machine.
+  suppressHotspotUntil = Date.now() + 45000;
+  if (isApRunning()) downHotspot();
+
+
 
   // Keep the fallback AP from flapping while NetworkManager works on the new network.
   suppressHotspotUntil = Date.now() + 45000;
