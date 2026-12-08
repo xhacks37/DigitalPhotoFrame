@@ -38,8 +38,8 @@ const { certAvailable } = require('./tls');
 function liveIp(iface) {
   const res = spawnSync('ip', ['-4', '-o', 'addr', 'show', iface], { encoding: 'utf8' });
   if (!res.error && res.status === 0) {
-    const m = res.stdout.match(/inet (\d+\.\d+\.\d+)\/\d+/);
-    return m ? m[1] : null;
+    const m = res.stdout.match(/(\d{1,3}\.){3}\d{1,3}\/\d+/);
+    return m ? m[0].split('/')[0] : null;
   }
   return null;
 }
@@ -285,6 +285,10 @@ function upHotspot(cfg) {
     'ifname', iface,
     'con-name', HOTSPOT_CON_NAME,
     'ssid', cfg.ssid,
+    // Pin the AP subnet to cfg.ip so https://<cfg.ip>/ always works; NM's bare
+    // "shared" method silently picks 10.42.x instead, which made the panel's
+    // advertised URL stale (apIp/apUrl fell back to cfg.ip via failed liveIp).
+    ...(/^(\d{1,3}\.){3}\d{1,3}$/.test(String(cfg.ip || '')) ? ['ipv4.addresses', `${cfg.ip}/24`] : []),
     'ipv4.method', 'shared',
     'ipv6.method', 'ignore',
     '802-11-wireless.mode', 'ap',
