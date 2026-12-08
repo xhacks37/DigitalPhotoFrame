@@ -87,6 +87,18 @@ password during setup (hidden input, 8–63 chars, no spaces) — there are no
 placeholder defaults. For unattended runs, preset them via environment instead:
 `SMB_PASSWORD=... WIFI_PASSWORD=... sudo bash install-photo-frame.sh`.
 
+To take a frame down again, **keeping your photos**:
+
+```bash
+sudo bash uninstall-photo-frame.sh   # undoes everything except files in photos/
+```
+
+It reverses every side effect of the installer (systemd services + login autostart, the
+trust-store cert, the nmcli sudo rule, logind/GNOME keep-awake tweaks, and the Samba share)
+but leaves `photos/` untouched so a later reinstall picks up exactly where you left off.
+Options: `--remove-photos` (destructive, requires typing a confirmation phrase),
+`--keep-config` (also keeps the JSON config files). See the script header for details.
+
 ## Configuration files
 
 All live next to `server.js`:
