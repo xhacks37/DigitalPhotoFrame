@@ -4,10 +4,12 @@
 # Ubuntu 26.04 (with the built-in Firefox as the screen display).
 #
 # Usage:
-#   sudo bash install-photo-frame.sh [branch-or-tag]
+#   sudo bash install-photo-frame.sh [--beta] [branch-or-tag]
 #
 # What it does:
-#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync)
+#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, samba) plus
+#      openssh-server, enabled at boot so the frame stays remotely administrable
+#      over LAN (Tailscale keeps working too).
 #   2. Clones the app from GitHub into /opt/photo-frame. Existing data is
 #      preserved: photos/, settings.json, current.json, displays.json,
 #      albums.json and wifi.json are NOT overwritten — re-runs refresh code while keeping
@@ -21,8 +23,9 @@
 #      never restores a previous or crashed session.
 #   6. Disables/removes the legacy Xorg+feh display service
 #   7. Keeps the screen always on and never locks it (logind
-#      IdleAction=ignore + GNOME session/screensaver/power settings for
-#      "never idle-lock, never suspend" + xset keep-awake in the kiosk unit)
+#      IdleAction=ignore + HandleLidSwitch*=ignore so a closed lid never
+#      suspends + GNOME session/screensaver/power settings for "never idle-lock,
+#      never suspend" + xset keep-awake in the kiosk unit)
 #   8. Installs Samba and exposes /opt/photo-frame/photos as the
 #      "photos" network share (user: dpf; the share password is asked at install)
 #   9. Writes default rescue-hotspot settings (wifi.json) plus a sudoers rule
@@ -30,6 +33,11 @@
 #      this machine ever loses its Wi-Fi connection it starts broadcasting a
 #      fallback hotspot automatically, so you can still reach the panel and fix
 #      the network from any phone or laptop. See WIFI.md.
+#  10. Disables all local input (built-in keyboard, trackpad/touchpad and
+#      touchscreen, plus any external mouse/keyboard) via a libinput udev rule
+#      so nothing can interrupt the slideshow; the frame is administered
+#      remotely through the config UI / SSH. Pass --beta to skip this —
+#      local input stays fully working for beta testing.
 #
 # Optional env overrides:
 #   SERVER_USER  user running the config server (default: dpf)
@@ -50,8 +58,18 @@ APP_DIR=/opt/photo-frame
 REPO_URL="${REPO_URL:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
 REPO_REF="${REPO_REF:-main}"
 
-# Optional first argument: branch or tag to install (overrides REPO_REF).
-if [[ -n "${1:-}" ]]; then REPO_REF="$1"; fi
+# Argument parsing: --beta (anywhere) keeps local input devices enabled for
+# beta testing; the first non-flag argument is the branch or tag to install.
+BETA_MODE=0
+BRANCH_ARG=""
+for arg in "$@"; do
+  case "$arg" in
+    --beta) BETA_MODE=1 ;;
+    -*)     ;; # other flags: ignored
+    *)      [[ -z "$BRANCH_ARG" ]] && BRANCH_ARG="$arg" ;;
+  esac
+done
+[[ -n "$BRANCH_ARG" ]] && REPO_REF="$BRANCH_ARG"
 
 if [[ "$(id -u)" != "0" ]]; then
   exec sudo bash "$0" "$@"
@@ -104,10 +122,21 @@ for u in "$SERVER_USER" "$KIOSK_USER"; do
 done
 
 # ----------------------------------------------------- dependencies
-LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync)"
+LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, samba, openssh-server)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y rsync nodejs npm firefox x11-utils samba git
+apt-get install -y rsync nodejs npm firefox x11-utils samba git openssh-server
+
+# SSH for remote maintenance (LAN access; Tailscale keeps working too).
+if systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1; then
+  LOG "openssh-server enabled (port 22)"
+else
+  WARN "Could not enable ssh now — run 'systemctl enable --now ssh' manually"
+fi
+# Open the port if a firewall is active, like the Samba share below.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  (ufw allow openssh 2>/dev/null || ufw allow ssh 2>/dev/null || true) && LOG "ufw: allow ssh added"
+fi
 
 FIREFOX_BIN="$(command -v firefox || true)"
 if [[ -z "$FIREFOX_BIN" ]]; then
@@ -314,6 +343,13 @@ mkdir -p /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/photo-frame.conf << 'EOF'
 [Login]
 IdleAction=ignore
+# HandleLidSwitch*: this is a 2-in-1 (Yoga) — closing the lid must never
+# suspend. logind handles hinge events itself, independently of libinput,
+# so these apply even after the input lockout below ignores every device.
+# Power-key shutdown behaviour is untouched.
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
 EOF
 
 # GNOME desktop settings: never idle-lock and never suspend. These are
@@ -346,7 +382,47 @@ su - "$KIOSK_USER" -c 'gsettings set org.gnome.desktop.a11y.applications screen-
   && LOG "GNOME on-screen keyboard disabled for $KIOSK_USER" \
   || WARN "Could not disable on-screen keyboard now (no active session)"
 
+# The GNOME power plugin also reacts to lid close (this Yoga is a 2-in-1);
+# keep it from ever suspending on closing the lid. Best-effort: silently no-op
+# on builds where these keys do not exist — logind's HandleLidSwitch*=ignore
+# above covers that case regardless.
+su - "$KIOSK_USER" -c '
+  gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action nothing 2>/dev/null || true
+  gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action nothing 2>/dev/null || true
+' >/dev/null 2>&1 && LOG "GNOME lid-close actions set to 'nothing' (never suspend on close)" \
+  || WARN "Could not set GNOME lid-close actions now (no active session); logind ignore covers it"
+
 # Kiosk unit also runs xset -s 0/-dpms keep-awake (see ExecStartPre above).
+
+# ----------------------------------------------------- kiosk input lockout
+if [[ "$BETA_MODE" -eq 1 ]]; then
+  LOG "--beta: skipping input lockout — keyboard, trackpad and touchscreen stay enabled"
+else
+LOG "Disabling keyboard, trackpad and touchscreen input (kiosk mode)"
+
+# The frame only ever shows the slideshow; it is administered remotely (config
+# UI from a phone/laptop over Wi-Fi, SSH for maintenance). LIBINPUT_IGNORE_DEVICE
+# is a udev property that libinput honours: once set on a device, libinput —
+# the layer mutter/GNOME reads every pointer, touch and typing device through,
+# on BOTH X11 and Wayland sessions — ignores it. One rule covers the built-in
+# keyboard and trackpad, any touchscreen (pen/finger), external mice and
+# keyboards, plus stray function buttons; nothing local can pop a context menu
+# or interrupt the display.
+cat > /etc/udev/rules.d/90-photo-frame-kiosk-input.rules << 'EOF'
+# Photo Frame kiosk: ignore every local input device so no keystroke, touch or
+# button press can interfere with the slideshow. The frame is administered
+# remotely (config UI over Wi-Fi, SSH). To undo: delete this file, then run
+#   udevadm control --reload-rules && udevadm trigger
+# (devices already open by the session stay live until reboot regardless).
+ACTION=="add|change", SUBSYSTEM=="input", ENV{ID_INPUT}=="1", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+EOF
+
+udevadm control --reload-rules 2>/dev/null || true
+# Re-apply the rule to devices already present; mutter keeps whatever handles
+# it opened at session start, so full effect needs a reboot (or a new graphical session).
+udevadm trigger --subsystem-match=input 2>/dev/null || true
+WARN "Input lockout active for newly connected devices; already-open ones stay live until next reboot"
+fi
 
 # ----------------------------------------------------- samba share
 LOG "Configuring Samba share '$SMB_SHARE' → $APP_DIR/photos"
