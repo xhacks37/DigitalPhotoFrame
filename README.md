@@ -99,6 +99,10 @@ sudo bash install-photo-frame.sh          # latest main
 sudo bash install-photo-frame.sh v1.2.0   # or any branch/tag (REPO_URL/REPO_REF can override)
 ```
 
+Flags: `--beta` keeps local input enabled for testing; `--tailscale` installs
+Tailscale and brings it up on every boot (`TAILSCALE_AUTHKEY=...` to log in
+automatically instead of clicking an auth URL once).
+
 The installer:
 
 1. installs OS dependencies (nodejs, npm, firefox, git, rsync)

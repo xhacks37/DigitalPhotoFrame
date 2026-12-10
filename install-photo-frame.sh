@@ -4,7 +4,7 @@
 # Ubuntu 26.04 (with the built-in Firefox as the screen display).
 #
 # Usage:
-#   sudo bash install-photo-frame.sh [--beta] [branch-or-tag]
+#   sudo bash install-photo-frame.sh [--beta] [--tailscale] [branch-or-tag]
 #
 # What it does:
 #   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, samba) plus
@@ -39,7 +39,10 @@
 #      touchscreen, plus any external mouse/keyboard) via a libinput udev rule
 #      so nothing can interrupt the slideshow; the frame is administered
 #      remotely through the config UI / SSH. Pass --beta to skip this —
-#      local input stays fully working for beta testing.
+#      local input stays fully working for beta testing. Pass --tailscale to
+#      additionally install Tailscale and bring it up on every boot, so the frame
+#      stays reachable from anywhere over your tailnet (set TAILSCALE_AUTHKEY to
+#      log in automatically instead of clicking an auth URL once).
 #
 # Optional env overrides:
 #   SERVER_USER  user running the config server (default: dpf)
@@ -50,6 +53,8 @@
 #   SMB_PASSWORD Samba share password             (default: ChangeMe; preset to override)
 #   WIFI_PASSWORD Rescue-hotspot AP password      (default: ChangeMe; preset to override)
 #   SMB_SHARE    Samba share name                 (default: photos)
+#   TAILSCALE_AUTHKEY  Auth key for --tailscale: with it set, the install logs
+#                        in automatically; without it, print the auth URL once.
 #   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
 #   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
 #
@@ -62,12 +67,15 @@ REPO_URL="${REPO_URL:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
 REPO_REF="${REPO_REF:-main}"
 
 # Argument parsing: --beta (anywhere) keeps local input devices enabled for
-# beta testing; the first non-flag argument is the branch or tag to install.
+# beta testing; --tailscale (anywhere) installs Tailscale and enables it at boot;
+# the first non-flag argument is the branch or tag to install.
 BETA_MODE=0
+TAILSCALE_MODE=0
 BRANCH_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --beta) BETA_MODE=1 ;;
+    --tailscale) TAILSCALE_MODE=1 ;; # before the generic -*) branch
     -*)     ;; # other flags: ignored
     *)      [[ -z "$BRANCH_ARG" ]] && BRANCH_ARG="$arg" ;;
   esac
@@ -122,6 +130,50 @@ fi
 # Open the port if a firewall is active, like the Samba share below.
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
   (ufw allow openssh 2>/dev/null || ufw allow ssh 2>/dev/null || true) && LOG "ufw: allow ssh added"
+fi
+
+# ----------------------------------------------------- tailscale (optional)
+# --tailscale installs Tailscale and makes sure it comes up on every boot, so the
+# frame stays reachable from anywhere over your tailnet — no port forwarding or
+# firewall punching needed. Idempotent: re-runs on a machine that already has it
+# just refresh the service state.
+if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
+  if ! command -v tailscale >/dev/null 2>&1; then
+    LOG "Installing Tailscale (--tailscale)…"
+    # Official installer handles repo + package for the current Ubuntu; fall back
+    # to the distro's own package if it can't (no network policy changes beyond that).
+    if ! curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1; then
+      apt-get install -y tailscale || die "could not install Tailscale"
+    fi
+    command -v tailscale >/dev/null 2>&1 || die "Tailscale still not available after install"
+    LOG "Tailscale installed ($(tailscale version 2>/dev/null | head -1))"
+  else
+    LOG "Tailscale already installed — skipping package step"
+  fi
+
+  # Bring it up on every boot and make sure the daemon is running now.
+  systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
+  systemctl start tailscaled >/dev/null 2>&1 || true
+
+  # Login: with TAILSCALE_AUTHKEY preset we connect automatically; otherwise show
+  # whatever `tailscale up` printed (an auth URL on first login is not a failure).
+  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
+    tailscale up --authkey="$TAILSCALE_AUTHKEY" >/dev/null 2>&1 \
+      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
+      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
+  else
+    TS_OUT="$(tailscale up 2>&1)" || true
+    printf '%s\n' "$TS_OUT" | grep -E 'login\.tailscale\.com|Running|Status:' || true
+    if printf '%s\n' "$TS_OUT" | grep -q 'login\.tailscale\.com'; then
+      WARN "Tailscale is waiting for login — open the auth URL above on any device"
+    fi
+  fi
+
+  # Let Tailscale through an active firewall (UDP 41641 is its default port).
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow 41641/udp >/dev/null 2>&1 || true
+    LOG "ufw: Tailscale (41641/udp) allowed"
+  fi
 fi
 
 FIREFOX_BIN="$(command -v firefox || true)"
