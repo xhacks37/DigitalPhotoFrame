@@ -330,11 +330,6 @@ function renderDisplays() {
     f4.appendChild(folderIn);
 
 
-    const cur = document.createElement('div');
-    cur.className = 'field display-current';
-    cur.innerHTML = '<label>Showing</label><span class="display-current-name"></span>';
-    cur.querySelector('.display-current-name').textContent = d.currentName || (d.state && d.state.currentId) || '\u2014';
-
     const btns = document.createElement('div');
     btns.className = 'field display-btns';
     const openBtn = document.createElement('button');
@@ -379,7 +374,7 @@ function renderDisplays() {
       btns.appendChild(delBtn);
     }
 
-    row.append(f1, f2, f3, f4, f5, cur, btns);
+    row.append(f1, f2, f3, f4, btns);
     list.appendChild(row);
   }
 }

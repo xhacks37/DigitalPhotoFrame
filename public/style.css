@@ -99,7 +99,6 @@ main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; d
 .displays-list { display: flex; flex-direction: column; gap: 16px; }
 .displays-list .display-row { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: end; padding: 14px; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; }
 .displays-list .display-row + .display-row { margin-top: 0; }
-.display-current .display-current-name { display: inline-flex; align-items: center; min-height: 38px; width: 100%; padding: 6px 12px; background: var(--card-2); border: 1px dashed var(--border); border-radius: 10px; font-size: 13px; line-height: 1.45; color: var(--muted); }
 .field input[type="text"], .field input[type="number"], .field select { background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 15px; color: var(--text); width: 100%; }
 .field input[type="number"] { min-width: 80px; }
 .display-btns { display: flex; gap: 10px; align-self: end; min-width: 0; }
