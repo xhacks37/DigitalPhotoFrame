@@ -74,6 +74,8 @@ Rules and edge cases:
 
 Plug in any USB stick or card reader whose top-level folder is named `pics` and the frame copies everything inside it into the photo library automatically — tag-drop sub-folders (comma names) still get linked to their folders a few seconds later. Name clashes never overwrite an existing photo: the incoming file gets a `_1`, `_2` … suffix instead; symlinks are skipped, and an import is refused with a warning if it would leave less than 500 MB free on the SSD. Every import is reported in the web UI as a summary modal (files copied, size, renames, skips, warnings) with an **OK** button — the same message is logged to the server journal.
 
+> 📖 Full beginner-friendly guide — how pickup works, tag-drop rules, safety rules and troubleshooting: see [PHOTO-IMPORTS.md](PHOTO-IMPORTS.md).
+
 How filtering decides what plays:
 
 - **"All folders"** (the default) shows every recognized image anywhere in `photos/`.
