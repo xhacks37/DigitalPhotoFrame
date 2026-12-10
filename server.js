@@ -111,14 +111,21 @@ function buildFolderTree() {
 }
 
 // ------------------------------------------------------------- settings
+// Small mtime-cache so the 1 s display tick can call readSettings freely.
+let settingsCache = null;
+
 function readSettings() {
   try {
+    const stat = fs.statSync(SETTINGS_FILE);
+    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs) return settingsCache.data;
     const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
     const interval = Number.isInteger(raw.interval) && raw.interval >= 0 && raw.interval <= 3600 ? raw.interval : DEFAULT_SETTINGS.interval;
     const rotation = Number.isInteger(raw.rotation) && ALLOWED_ROTATIONS.has(raw.rotation) ? raw.rotation : 0;
     const folderFilter = Array.isArray(raw.folderFilter) ? filterParts(raw.folderFilter).join(',') : (typeof raw.folderFilter === 'string' ? raw.folderFilter.trim() : '');
-    return { interval, rotation, folderFilter };
+    settingsCache = { mtimeMs: stat.mtimeMs, data: { interval, rotation, folderFilter } };
+    return settingsCache.data;
   } catch {
+    settingsCache = null;
     return { ...DEFAULT_SETTINGS };
   }
 }
@@ -344,7 +351,16 @@ function displayPhotoList(d) {
       return album.photoIds.filter((pid) => byId.has(pid)).map((pid) => byId.get(pid));
     }
   }
-  return listPhotos(d.folderFilter);
+  return listPhotos(effectiveFolderFilter(d));
+}
+
+// Playback baseline: a display with no filter of its own follows the global
+// "Folder filter" selection, so ticking folders in settings actually changes
+// what plays on screens. A display's own non-empty filter always wins.
+function effectiveFolderFilter(d) {
+  const own = d && typeof d.folderFilter === 'string' ? d.folderFilter.trim() : '';
+  if (own) return own;
+  return readSettings().folderFilter || '';
 }
 
 // State in the same shape as display-loop.js' browser state file, so

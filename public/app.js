@@ -449,7 +449,7 @@ function renderDisplays() {
 
     const f4 = document.createElement('div');
     f4.className = 'field';
-    f4.innerHTML = '<label>Folder filter</label>';
+    f4.innerHTML = '<label title="When left empty, this display follows the global Folder filter in Playback settings">Folder filter</label>';
     const folderIn = document.createElement('input');
     folderIn.type = 'text';
     folderIn.value = d.folderFilter || '';
