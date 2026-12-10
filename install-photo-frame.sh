@@ -7,7 +7,7 @@
 #   sudo bash install-photo-frame.sh [--beta] [--tailscale] [branch-or-tag]
 #
 # What it does:
-#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, samba) plus
+#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync) plus
 #      openssh-server, enabled at boot so the frame stays remotely administrable
 #      over LAN (Tailscale keeps working too).
 #   2. Clones the app from GitHub into /opt/photo-frame. Existing data is
@@ -26,9 +26,11 @@
 #      IdleAction=ignore + HandleLidSwitch*=ignore so a closed lid never
 #      suspends + GNOME session/screensaver/power settings for "never idle-lock,
 #      never suspend" + xset keep-awake in the kiosk unit)
-#   8. Installs Samba and exposes /opt/photo-frame/photos as the
-#      "photos" network share (user: dpf; the share password defaults to
-#      ChangeMe and the config UI forces you to replace it)
+#   8. Only with --beta: installs Samba if missing and exposes
+#      /opt/photo-frame/photos as the "photos" network share (user: dpf;
+#      password defaults to ChangeMe, config UI forces replacement). A normal
+#      install never touches SMB — manage an existing share manually or re-run
+#      with --beta.
 #   9. Writes default rescue-hotspot settings (wifi.json, password defaults to
 #      ChangeMe) plus a sudoers rule letting the config server manage Wi-Fi via
 #      nmcli and change its own Samba share password without a prompt. If
@@ -116,10 +118,12 @@ for u in "$SERVER_USER" "$KIOSK_USER"; do
 done
 
 # ----------------------------------------------------- dependencies
-LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, samba, openssh-server)"
+# Samba is deliberately not in this list: the photos share is only configured
+# when Samba is already installed (see item 8 above).
+LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, openssh-server)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y rsync nodejs npm firefox x11-utils samba git openssh-server
+apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server
 
 # SSH for remote maintenance (LAN access; Tailscale keeps working too).
 if systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1; then
@@ -468,18 +472,32 @@ WARN "Input lockout active for newly connected devices; already-open ones stay l
 fi
 
 # ----------------------------------------------------- samba share
-LOG "Configuring Samba share '$SMB_SHARE' → $APP_DIR/photos"
+# Only runs under --beta (item 8 in the header): installs Samba if the machine
+# doesn't have it yet, then configures the /photos share. A normal install never
+# touches SMB — any existing share is left exactly as it was.
+if [[ "$BETA_MODE" -eq 1 ]] \
+   && ! { command -v smbd >/dev/null 2>&1 \
+           || dpkg-query -W -f='${Status}' samba 2>/dev/null | grep -q '^install ok installed'; }; then
+  LOG "--beta: Samba not installed — attempting to install it"
+  apt-get install -y samba >/dev/null 2>&1 \
+    || WARN "apt-get could not install samba — the share may not work"
+fi
 
-# Remove any existing block for this share name, then append a clean one.
-TMP_CONF="$(mktemp)"
-awk -v share="$SMB_SHARE" '
-  /^[[:space:]]*\[/ { in_block = (tolower($1) == "[" tolower(share) "]") }
-  !in_block { print }
-' /etc/samba/smb.conf > "$TMP_CONF"
-cp "$TMP_CONF" /etc/samba/smb.conf
-rm -f "$TMP_CONF"
+if [[ "$BETA_MODE" -eq 1 ]] \
+   && { command -v smbd >/dev/null 2>&1 \
+         || dpkg-query -W -f='${Status}' samba 2>/dev/null | grep -q '^install ok installed'; }; then
+  LOG "Configuring Samba share '$SMB_SHARE' → $APP_DIR/photos"
 
-cat >> /etc/samba/smb.conf << EOF
+  # Remove any existing block for this share name, then append a clean one.
+  TMP_CONF="$(mktemp)"
+  awk -v share="$SMB_SHARE" '
+    /^[[:space:]]*\[/ { in_block = (tolower($1) == "[" tolower(share) "]") }
+    !in_block { print }
+  ' /etc/samba/smb.conf > "$TMP_CONF"
+  cp "$TMP_CONF" /etc/samba/smb.conf
+  rm -f "$TMP_CONF"
+
+  cat >> /etc/samba/smb.conf << EOF
 [$SMB_SHARE]
    path = $APP_DIR/photos
    available = yes
@@ -491,44 +509,49 @@ cat >> /etc/samba/smb.conf << EOF
    force directory mode = 0755
 EOF
 
-if testparm -s >/dev/null 2>&1; then
-  LOG "smb.conf validated"
+  if testparm -s >/dev/null 2>&1; then
+    LOG "smb.conf validated"
+  else
+    WARN "Samba configuration check failed (testparm) — the share may not work"
+  fi
+
+  # Samba share password: ChangeMe unless preset in the environment. The marker
+  # file below lets the server (and thus the config UI) flag a still-default
+  # password and force its replacement through POST /api/smb/password.
+  if [[ "$SMB_PASSWORD" == "ChangeMe" ]]; then
+    WARN "Samba share password left at default 'ChangeMe' — replace it in the config UI"
+    touch "$APP_DIR/.smb-password-default"
+    chown "$SERVER_USER":"$SERVER_USER" "$APP_DIR/.smb-password-default"
+  else
+    rm -f "$APP_DIR/.smb-password-default" 2>/dev/null || true
+  fi
+
+  # Set the Samba password (add if the user does not exist yet)
+  if pdbedit -L 2>/dev/null | awk '{print $1}' | grep -qx "$SMB_USER"; then
+    LOG "Setting Samba password for existing user $SMB_USER"
+    printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd "$SMB_USER" >/dev/null 2>&1 \
+      && LOG "Samba password updated for $SMB_USER" \
+      || WARN "Could not set Samba password for $SMB_USER (try: sudo smbpasswd $SMB_USER)"
+  else
+    LOG "Creating Samba user $SMB_USER"
+    printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd -a "$SMB_USER" >/dev/null 2>&1 \
+      && LOG "Samba user $SMB_USER created" \
+      || WARN "Could not create Samba user $SMB_USER (try: sudo smbpasswd -a $SMB_USER)"
+  fi
+
+  # Open the firewall for Samba if ufw is active, and make sure smbd is running.
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    (ufw allow smb 2>/dev/null || ufw allow samba 2>/dev/null || true) && LOG "ufw: allow smb added"
+  fi
+
+  systemctl enable --now smbd.service 2>/dev/null \
+    || { systemctl enable smbd && systemctl restart smbd; } \
+    || WARN "Could not start smbd — the Samba share may not be served"
+elif [[ "$BETA_MODE" -eq 1 ]]; then
+  WARN "Could not install samba — skipping '$SMB_SHARE' share setup"
 else
-  WARN "Samba configuration check failed (testparm) — the share may not work"
+  LOG "Skipping Samba share setup (only done with --beta)"
 fi
-
-# Samba share password: ChangeMe unless preset in the environment. The marker
-# file below lets the server (and thus the config UI) flag a still-default
-# password and force its replacement through POST /api/smb/password.
-if [[ "$SMB_PASSWORD" == "ChangeMe" ]]; then
-  WARN "Samba share password left at default 'ChangeMe' — replace it in the config UI"
-  touch "$APP_DIR/.smb-password-default"
-  chown "$SERVER_USER":"$SERVER_USER" "$APP_DIR/.smb-password-default"
-else
-  rm -f "$APP_DIR/.smb-password-default" 2>/dev/null || true
-fi
-
-# Set the Samba password (add if the user does not exist yet)
-if pdbedit -L 2>/dev/null | awk '{print $1}' | grep -qx "$SMB_USER"; then
-  LOG "Setting Samba password for existing user $SMB_USER"
-  printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd "$SMB_USER" >/dev/null 2>&1 \
-    && LOG "Samba password updated for $SMB_USER" \
-    || WARN "Could not set Samba password for $SMB_USER (try: sudo smbpasswd $SMB_USER)"
-else
-  LOG "Creating Samba user $SMB_USER"
-  printf '%s\n%s\n' "$SMB_PASSWORD" "$SMB_PASSWORD" | smbpasswd -a "$SMB_USER" >/dev/null 2>&1 \
-    && LOG "Samba user $SMB_USER created" \
-    || WARN "Could not create Samba user $SMB_USER (try: sudo smbpasswd -a $SMB_USER)"
-fi
-
-# Open the firewall for Samba if ufw is active
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-  (ufw allow smb 2>/dev/null || ufw allow samba 2>/dev/null || true) && LOG "ufw: allow smb added"
-fi
-
-systemctl enable --now smbd.service 2>/dev/null \
-  || { systemctl enable smbd && systemctl restart smbd; } \
-  || WARN "Could not start smbd — the Samba share may not be served"
 
 # ----------------------------------------------------- done
 cat << EOF

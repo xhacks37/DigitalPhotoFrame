@@ -12,7 +12,7 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 
 ## Features
 
-- 📥 **Photos arrive over Samba** — drop image files onto the frame's `photos` share (`\\<frame-host>\photos`, set up by the installer); there is no web upload. Files are served read-only under `/photos`.
+- 📥 **Photos arrive over Samba** — drop image files onto the frame's `photos` share (`\\<frame-host>\photos`, set up only on installs run with --beta); there is no web upload. Files are served read-only under `/photos`.
 - 🔄 **Playback control** — time between photos, screen rotation (0°/90°/180°/270°), and a folder filter that limits which subfolders of `photos/` are shown
 - 🖥️ **Multiple displays** — duplicate the master into extra screens (`/display?d=2`, …); each can get its own name, interval and rotation
 - 🔁 **Kiosk mode** — systemd services keep the server running and launch the browser fullscreen with the screen always-on (see `install-photo-frame.sh`)
@@ -110,7 +110,9 @@ The installer:
 3. installs the config server as a systemd user service (`photo-frame.service`)
 4. installs a Firefox kiosk service that opens `https://127.0.0.1/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
 5. adds the sudoers rule (`NOPASSWD: nmcli`, `smbpasswd`) plus default hotspot settings in `wifi.json`
-6. sets up a Samba share named **photos** (password defaults to `ChangeMe`)
+6. with `--beta` only: installs Samba if missing and sets up a share named
+   **photos** (password defaults to `ChangeMe`). A normal install never touches
+   SMB — manage an existing share manually, or re-run with `--beta`
 
 The installer does **not** prompt for secrets — it runs fully unattended.
 The Samba share password and the rescue-hotspot AP password both default to
