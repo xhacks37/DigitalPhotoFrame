@@ -1,21 +1,25 @@
+
 [Unit]
-Description=Photo Frame - Firefox Kiosk Display
+Description=Photo Frame - Firefox Kiosk
 After=graphical-session.target
 Requires=graphical-session.target
 
 [Service]
 Type=simple
-Environment=MOZ_WEBRENDER=0
+User=dpf
+Environment=HOME=/home/dpf
+WorkingDirectory=/home/dpf
 
+ExecStartPre=/bin/sleep 3
 ExecStartPre=-/usr/bin/xset s off
+ExecStartPre=-/usr/bin/xset s 0 0 0
 ExecStartPre=-/usr/bin/xset -dpms
 
-# HTTPS on port 443 by default (self-signed cert in certs/; see tls.js and README).
-# The plain-HTTP compatibility endpoint http://127.0.0.1:3737/ still works if needed.
-ExecStart=/snap/bin/firefox --kiosk "https://127.0.0.1/display?d=1"
+ExecStart=/usr/bin/snap run firefox --no-remote --kiosk --profile=/home/dpf/snap/firefox/common/photo-frame-profile http://127.0.0.1:3737/display?d=1
 
-Restart=always
+Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=graphical-session.target
+

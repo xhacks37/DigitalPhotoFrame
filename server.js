@@ -747,10 +747,12 @@ app.put('/api/wifi/hotspot', (req, res) => {
 });
 
 // Simple one-shot current-photo endpoint used by framebuffer loops.
-// Self-signed TLS certificate file — lets a phone/browser download it and
-// manually trust this server (the installer also adds it to the system CA store).
+// Root CA certificate — lets a phone/laptop download it and install it as a
+// trusted root. The installer also adds it to the system CA store; the kiosk's
+// Firefox profile gets it automatically via ensure-firefox-trust.sh (see tls.js).
 app.get('/cert.pem', (req, res) => {
-  const crt = path.join(APP_DIR, 'certs', 'server.crt');
+  const ca = path.join(APP_DIR, 'certs', 'ca.crt');
+  const crt = fs.existsSync(ca) ? ca : path.join(APP_DIR, 'certs', 'server.crt'); // legacy fallback
   if (!fs.existsSync(crt)) return res.status(404).type('text/plain').send('TLS not configured — run the server once or use the installer first');
   res.type('application/x-pem-file').sendFile(crt);
 });
@@ -813,10 +815,14 @@ function broadcastLibrary() {
 // -------------------------------------------------------------- serve
 // HTTPS with the self-signed cert when available; plain HTTP otherwise.
 // See tls.js for certificate generation and WIFI.md/README for trust notes.
-const tlsCreds = require('./tls').ensureCert();
+const tls = require('./tls');
+const tlsCreds = tls.ensureCert();
 let httpServer;
 if (tlsCreds) {
-  httpServer = require('https').createServer({ key: fs.readFileSync(tlsCreds.key), cert: fs.readFileSync(tlsCreds.crt) }, app);
+  // Send the full chain (leaf + root CA): browsers only trust chains that end
+  // at a trusted CA, not at a bare self-signed leaf. See ensure-firefox-trust.sh.
+  const certPem = tls.chainPem() || fs.readFileSync(tlsCreds.crt);
+  httpServer = require('https').createServer({ key: fs.readFileSync(tlsCreds.key), cert: certPem }, app);
 } else {
   httpServer = http.createServer(app);
 }
@@ -880,7 +886,9 @@ httpServer.on('error', (err) => {
 // 3737) so existing kiosk URLs and bookmarks keep working.
 const legacyPort = Number(process.env.HTTP_PORT || 3737);
 if (legacyPort !== PORT && process.env.PHOTOFRAME_HTTP_ONLY !== '1') {
-  http.createServer(app).listen(legacyPort, () => {
+  const legacyServer = http.createServer(app);
+  io.attach(legacyServer);   // Socket.IO on the legacy HTTP port too (kiosk serves from here)
+  legacyServer.listen(legacyPort, () => {
     console.log('Legacy HTTP compatibility: http://localhost:' + legacyPort + '/');
   });
 }

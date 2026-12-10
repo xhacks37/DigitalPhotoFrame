@@ -109,9 +109,10 @@ else
 fi
 
 # ---------------------------------------------------- 2. browser trust store
-if [[ -f /usr/local/share/ca-certificates/photo-frame-selfsigned.crt ]]; then
-  LOG "Removing self-signed cert from the system trust store"
-  rm -f /usr/local/share/ca-certificates/photo-frame-selfsigned.crt
+if [[ -f /usr/local/share/ca-certificates/photo-frame-ca.crt || -f /usr/local/share/ca-certificates/photo-frame-selfsigned.crt ]]; then
+  LOG "Removing photo-frame CA from the system trust store"
+  rm -f /usr/local/share/ca-certificates/photo-frame-ca.crt
+  rm -f /usr/local/share/ca-certificates/photo-frame-selfsigned.crt   # legacy name
   command -v update-ca-certificates >/dev/null 2>&1 && update-ca-certificates --fresh >/dev/null || true
 fi
 

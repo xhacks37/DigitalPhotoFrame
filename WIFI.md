@@ -47,8 +47,10 @@ shows a warning — everything else keeps working.
 - `enabled` — master switch for the rescue hotspot (also a checkbox in the panel)
 - `ssid` / `password` — credentials of the fallback AP (8–63 char password)
 - `ip` — IPv4 address of the AP; the panel URL becomes `https://<ip>/`
-  (port 443 by default). The server's self-signed certificate covers this address,
-  so the trust prompt works there too.
+  (port 443 by default). The server's certificate chain covers this address and its
+  root CA is installed as a trusted root on the frame itself, so the frame's own
+  browser sees no warning either. Your phone still needs to import `/cert.pem` once
+  as a trusted root if you want to browse there without warnings.
 
 Change these from the panel (**Save hotspot settings**). The server recreates the
 NetworkManager connection `PhotoFrame-AP` with `autoconnect=no`, a NetworkManager **shared** IPv4 setup (built-in DHCP

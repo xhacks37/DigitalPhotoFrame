@@ -77,8 +77,8 @@ A few practical notes:
 
 ```bash
 npm ci            # installs express, socket.io
-npm start         # = node server.js  → https://localhost/  (port 443; the browser warns about
-                  #   the self-signed cert — see below, or use http://localhost:3737/)
+npm start         # = node server.js  → https://localhost/  (port 443; trust it via the
+                  #   root CA installed by the installer — see "HTTPS" below)
 ```
 
 Point a second browser window at `https://<this-machine>/display?d=1` (port 443 by default) to see the slideshow — or use `http://<this-machine>:3737/display?d=1` if you prefer plain HTTP. The installer makes it kiosk-mode with the systemd unit below.
@@ -146,9 +146,14 @@ On first start the server generates a self-signed **RSA-3072** certificate in `c
 loopback, every local IPv4 address and the rescue-hotspot IP — so `https://<ip>/` works
 from any device on your network or joined to the hotspot.
 
-- Browsers will warn until they trust it. The installer adds the cert to the system CA
-  store; otherwise download it once from **`/cert.pem`** and import it, or just click
-  through — this server is LAN-only with no login.
+- tls.js issues a small private **root CA** (`certs/ca.crt`) and signs the server leaf
+  with it, then serves the full chain. That's what browsers need in order to trust it —
+  a bare self-signed leaf is never trusted by Firefox/NSS (see `ensure-firefox-trust.sh`).
+  The installer adds the root CA to the system trust store; on this machine the kiosk
+  service also imports it into its own Firefox profile automatically, so the display
+  shows no warning. On other devices, download the root once from **`/cert.pem`** and
+  install it as a trusted root; until then those browsers show a warning — this server
+  is LAN-only with no login.
 - Binding 443 as a non-root user: the installer's systemd unit grants
   `CAP_NET_BIND_SERVICE`. For manual runs use `$PORT=<high-port>` while testing, or
   `sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"`.

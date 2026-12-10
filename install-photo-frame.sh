@@ -197,17 +197,20 @@ systemctl daemon-reload
 systemctl enable photo-frame.service
 systemctl restart photo-frame.service
 
-# Make browsers trust the self-signed HTTPS certificate. The server generates
-# certs/server.crt on first start, so wait a moment for it.
+# Make browsers trust the photo-frame certificate chain. tls.js generates the
+# root CA (certs/ca.crt) on first start, so wait a moment for it.
 if command -v update-ca-certificates >/dev/null 2>&1; then
-  for _ in $(seq 1 30); do
-    [[ -f "$APP_DIR/certs/server.crt" ]] && break
+  for _ in $(seq 1 60); do
+    [[ -f "$APP_DIR/certs/ca.crt" ]] && break
     sleep 1
   done
-  if [[ -f "$APP_DIR/certs/server.crt" ]]; then
-    install -m 644 "$APP_DIR/certs/server.crt" /usr/local/share/ca-certificates/photo-frame-selfsigned.crt
+  if [[ -f "$APP_DIR/certs/ca.crt" ]]; then
+    rm -f /usr/local/share/ca-certificates/photo-frame-selfsigned.crt   # legacy leaf-only name
+    install -m 644 "$APP_DIR/certs/ca.crt" /usr/local/share/ca-certificates/photo-frame-ca.crt
     update-ca-certificates --fresh >/dev/null
-    LOG "Installed self-signed cert into the system trust store (browser warnings gone for most browsers; Firefox may still need a one-time 'accept risk')"
+    LOG "Installed the photo-frame root CA into the system trust store (curl/openssl + most browsers validate the chain)"
+  else
+    WARN "certs/ca.crt not generated yet — rerun this script once after the server has started"
   fi
 fi
 
@@ -270,6 +273,9 @@ Requires=graphical-session.target
 [Service]
 Type=simple
 ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset -dpms 2>/dev/null"
+# Import the root CA into Firefox's own profile cert DB (snap Firefox ignores
+# the system trust store). Idempotent; never blocks the kiosk from starting.
+ExecStartPre=-/bin/bash "$APP_DIR/ensure-firefox-trust.sh"
 ExecStart=$FIREFOX_BIN --kiosk --fullscreen -profile "$PROFILE_DIR" $KIOSK_URL
 Restart=always
 RestartSec=5
