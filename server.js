@@ -15,11 +15,6 @@
  * The root folder shows all photos; selecting a subfolder shows only photos
  * inside it and its descendants. With no filter, play every photo.
  *
- * Collections (albums.json): logical groupings of photo paths — a display can
- * point at one album via its `collection` field so any screen can show a set
- * of photos drawn from folders without moving or copying files. Membership is
- * reconciled against the photos tree on every scan, so moves/renames over the
- * Samba share keep collections intact.
  *
  * Display model: kiosk browser pages (/display?d=N) drive each screen. The
  * kiosk unit opens /display?d=1 — display 1 is the master display: it cannot
@@ -37,7 +32,6 @@ const APP_DIR = __dirname;
 const PHOTOS_DIR = path.join(APP_DIR, 'photos');
 const CURRENT_FILE = path.join(APP_DIR, 'current.json');
 const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
-const ALBUMS_FILE = path.join(APP_DIR, 'albums.json');
 const PORT = Number(process.env.PORT || 443); // HTTPS by default; $PORT overrides
 const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
@@ -134,73 +128,6 @@ function writeSettings(settings) {
   writeJsonTmp(SETTINGS_FILE, { interval: settings.interval, rotation: settings.rotation, folderFilter: settings.folderFilter });
 }
 
-// -------------------------------------------------------------- collections
-// Albums are logical groupings of photo paths — no copies, no moves. A display
-// points at one album via its `collection` field; playback resolves the members
-// to files that still exist, keeping the order the user curated.
-function readAlbums() {
-  const raw = readJsonTmp(ALBUMS_FILE, { albums: [] });
-  const seen = new Set();
-  return (Array.isArray(raw.albums) ? raw.albums : [])
-    .filter((a) => a && Number.isInteger(a.id))
-    .filter((a) => !seen.has(a.id) && seen.add(a.id))
-    .map((a) => ({
-      id: a.id,
-      name: (typeof a.name === 'string' && a.name.trim()) ? a.name.trim().slice(0, 40) : 'Collection ' + a.id,
-      photoIds: Array.isArray(a.photoIds) ? [...new Set(a.photoIds.filter((p) => typeof p === 'string' && p))].slice(0, 5000) : [],
-      createdAt: a.createdAt || new Date().toISOString(),
-      updatedAt: a.updatedAt || a.createdAt || new Date().toISOString(),
-    }));
-}
-
-function writeAlbums(list) {
-  writeJsonTmp(ALBUMS_FILE, { version: 1, albums: list.map((a) => ({ ...a })) });
-}
-
-let albumsList = readAlbums();
-const albumWarned = new Set(); // ambiguous re-homes we already logged once
-
-function findAlbum(id) {
-  const n = Number(id);
-  return albumsList.find((a) => a.id === n) || null;
-}
-
-// Reconcile album membership against the photos tree on every scan. A member
-// whose file is gone is re-homed when it was merely MOVED over Samba (exactly
-// one same-named photo exists anywhere in the tree); truly deleted members are
-// dropped. Ambiguous moves (several candidates) are never guessed: the member
-// stays listed until the ambiguity resolves, and playback skips it.
-function reconcileAlbums() {
-  const current = solvePhotos(); // [{ id, name, size, createdAt }], newest first
-  let changed = false;
-  for (const album of albumsList) {
-    const next = [];
-    for (const pid of album.photoIds) {
-      if (current.some((p) => p.id === pid)) { next.push(pid); continue; }
-      // Member file is gone — was it moved/renamed on the share?
-      const base = path.basename(pid);
-      const cands = current.filter((p) => path.basename(p.id) === base);
-      if (cands.length === 1) {
-        next.push(cands[0].id); // unambiguous move → re-home
-        changed = true;
-      } else if (cands.length > 1) {
-        const key = album.id + '/' + pid;
-        if (!albumWarned.has(key)) {
-          albumWarned.add(key);
-          console.warn('Collection "' + album.name + '": cannot safely re-home ' + pid + ' — ' + cands.length + ' same-named photos found; keeping it listed until resolved');
-        }
-        next.push(pid); // ambiguous: keep, playback skips missing files
-      }
-      // 0 candidates → member was deleted (or renamed past recognition): drop
-    }
-    if (next.length !== album.photoIds.length || next.some((p, i) => p !== album.photoIds[i])) {
-      album.photoIds = [...new Set(next)];
-      album.updatedAt = new Date().toISOString();
-      changed = true;
-    }
-  }
-  if (changed) writeAlbums(albumsList);
-}
 
 // ---------------------------------------------------------- current photo
 function readCurrentId() {
@@ -238,7 +165,6 @@ function loadDisplays() {
       .filter((d) => d && Number.isInteger(d.id))
       .map((d) => {
         const folderFilter = Array.isArray(d.folderFilter) ? filterParts(d.folderFilter).join(',') : (typeof d.folderFilter === 'string' ? d.folderFilter.trim() : '');
-        const collection = typeof d.collection === 'string' ? d.collection.trim() : '';
         // Legacy X-display mirror (group:'main') no longer exists — drop it.
         const group = typeof d.group !== 'string' && Number.isInteger(d.group) ? d.group : null;
         return {
@@ -247,7 +173,6 @@ function loadDisplays() {
           interval: Number.isInteger(d.interval) && d.interval >= 0 && d.interval <= 3600 ? d.interval : DEFAULT_SETTINGS.interval,
           rotation: Number.isInteger(d.rotation) && ALLOWED_ROTATIONS.has(d.rotation) ? d.rotation : 0,
           folderFilter,
-          collection,
           index: Number.isInteger(d.index) && d.index >= 0 ? d.index : 0,
           currentId: typeof d.currentId === 'string' && d.currentId.length > 0 ? d.currentId : null,
           group,
@@ -270,7 +195,6 @@ function loadDisplays() {
       interval: DEFAULT_SETTINGS.interval,
       rotation: 0,
       folderFilter: '',
-      collection: '',
       index: 0,
       currentId: null,
       group: null,
@@ -342,15 +266,6 @@ function ownDisplayState(d) {
 }
 
 function displayPhotoList(d) {
-  // A collection overrides the folder filter: resolve member ids to files that
-  // still exist (membership is reconciled every scan), keeping curated order.
-  if (d.collection) {
-    const album = findAlbum(d.collection);
-    if (album) {
-      const byId = new Map(solvePhotos().map((p) => [p.id, p]));
-      return album.photoIds.filter((pid) => byId.has(pid)).map((pid) => byId.get(pid));
-    }
-  }
   return listPhotos(effectiveFolderFilter(d));
 }
 
@@ -426,11 +341,6 @@ function normalizeDisplayPatch(body, d) {
       : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '');
     out.folderFilter = v;
   }
-  if (body.collection !== undefined && body.collection !== null) {
-    const v = typeof body.collection === 'string' ? body.collection.trim() : '';
-    if (v !== '' && !findAlbum(v)) throw new Error('Unknown collection');
-    out.collection = v;
-  }
   if (body.currentId !== undefined) {
     if (body.currentId === null || body.currentId === '') {
       out.currentId = null;
@@ -444,15 +354,15 @@ function normalizeDisplayPatch(body, d) {
 }
 
 function applyDisplayPatch(d, patch) {
-  if (isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.collection !== undefined || patch.currentId !== undefined)) {
-    throw new Error('Photo, collection, folder filter and timing are shared with the ' + masterDisplayName(d) + ' display — edit the master instead');
+  if (isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.currentId !== undefined)) {
+    throw new Error('Photo, folder filter and timing are shared with the ' + masterDisplayName(d) + ' display — edit the master instead');
   }
   Object.assign(d, patch);
   if (patch.folderFilter !== undefined) {
     d.folderFilter = patch.folderFilter;
   }
   // a settings change restarts this display's loop timing
-  if (!isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.collection !== undefined || patch.currentId !== undefined)) {
+  if (!isMirror(d) && (patch.interval !== undefined || patch.folderFilter !== undefined || patch.currentId !== undefined)) {
     displayTimers.set(d.id, Date.now());
     const photos = displayPhotoList(d);
     if (photos.length) d.index = Math.min(d.index, photos.length - 1) % photos.length;
@@ -474,7 +384,6 @@ function unlinkDisplayMirror(d) {
     d.currentId = st.currentId || d.currentId;
     const master = masterId ? findDisplay(masterId) : null;
     d.folderFilter = master ? (master.folderFilter || '') : d.folderFilter;
-    d.collection = master ? (master.collection || '') : d.collection;
   }
   displayTimers.set(d.id, Date.now());
   d._lastKey = null;
@@ -600,13 +509,13 @@ app.post('/api/displays', (req, res) => {
     if (isMirror(src)) {
       // Duplicate the whole group, not just the mirror. Mirrors the master.
       group = src.group;
-      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', collection: src.collection || '', currentId: displayState(src).currentId };
+      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', currentId: displayState(src).currentId };
     } else {
       group = src.id;
-      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', collection: src.collection || '', currentId: displayState(src).currentId };
+      base = { name: 'Display ' + id, interval: src.interval, rotation: src.rotation, folderFilter: src.folderFilter || '', currentId: displayState(src).currentId };
     }
   } else {
-    base = { name: 'Display ' + id, interval: DEFAULT_SETTINGS.interval, rotation: 0, folderFilter: '', collection: '', currentId: null };
+    base = { name: 'Display ' + id, interval: DEFAULT_SETTINGS.interval, rotation: 0, folderFilter: '', currentId: null };
     group = null;
   }
   let patch;
@@ -615,7 +524,7 @@ app.post('/api/displays', (req, res) => {
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
-  const d = { ...base, ...patch, id, folderFilter: patch.folderFilter || base.folderFilter || '', collection: patch.collection !== undefined ? patch.collection : (base.collection || ''), index: 0 };
+  const d = { ...base, ...patch, id, folderFilter: patch.folderFilter || base.folderFilter || '', index: 0 };
   d.group = group;
   displayTimers.set(d.id, Date.now());
   displays.push(d);
@@ -706,50 +615,6 @@ app.post('/api/current', (req, res) => {
   res.json({ id });
 });
 
-// ------------------------------------------------------------ albums API
-// Collections group existing photo paths logically — no copies, no moves.
-app.get('/api/albums', (req, res) => {
-  reconcileAlbums(); // keep membership fresh against the photos tree
-  res.json({ albums: albumsList.map((a) => ({ ...a })) });
-});
-
-app.post('/api/albums', (req, res) => {
-  const body = req.body || {};
-  const name = typeof body.name === 'string' ? body.name.trim() : '';
-  if (!name) return res.status(400).json({ error: 'Name must be a non-empty string' });
-  let id = albumsList.length ? Math.max(...albumsList.map((a) => a.id)) + 1 : 1;
-  while (findAlbum(id)) id++;
-  const now = new Date().toISOString();
-  const album = { id, name: name.slice(0, 40), photoIds: [], createdAt: now, updatedAt: now };
-  albumsList.push(album);
-  writeAlbums(albumsList);
-  res.status(201).json({ album });
-});
-
-app.put('/api/albums/:id', (req, res) => {
-  const album = findAlbum(req.params.id);
-  if (!album) return res.status(404).json({ error: 'Unknown collection' });
-  const body = req.body || {};
-  if (body.name !== undefined && body.name !== null) {
-    if (typeof body.name !== 'string' || !body.name.trim()) return res.status(400).json({ error: 'Name must be a non-empty string' });
-    album.name = body.name.trim().slice(0, 40);
-  }
-  if (Array.isArray(body.photoIds)) {
-    const existing = new Set(solvePhotos().map((p) => p.id));
-    album.photoIds = [...new Set(body.photoIds.filter((p) => typeof p === 'string' && existing.has(p)))];
-  }
-  album.updatedAt = new Date().toISOString();
-  writeAlbums(albumsList);
-  res.json({ album });
-});
-
-app.delete('/api/albums/:id', (req, res) => {
-  const album = findAlbum(req.params.id);
-  if (!album) return res.status(404).json({ error: 'Unknown collection' });
-  albumsList = albumsList.filter((a) => a.id !== album.id);
-  writeAlbums(albumsList);
-  res.json({ deleted: album.id });
-});
 
 // -------------------------------------------------------------- wifi setup API
 // WiFi management + fallback hotspot live in wifi.js. The control panel polls
@@ -813,8 +678,6 @@ app.use('/photos', express.static(PHOTOS_DIR, { index: false, maxAge: '5m', dotf
 // where file-watch events are unreliable.
 function scanRootForNewPhotos() {
   // No folder tagging anymore - photos are filtered by their path structure.
-  // Album membership follows the tree on every scan (moves/renames over Samba).
-  reconcileAlbums();
 }
 scanRootForNewPhotos();
 setInterval(scanRootForNewPhotos, 5000);
