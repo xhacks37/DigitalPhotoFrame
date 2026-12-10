@@ -546,6 +546,67 @@ $('apSaveBtn').addEventListener('click', apSave);
 refreshWifi().then(() => { if (lastWifiStatus) initApForm(lastWifiStatus); });
 setInterval(refreshWifi, 3000);
 
+// --- USB import events: poll for completed "pics" drive imports and show a modal for each one
+let usbShownId = null;   // id of the event currently displayed in the modal
+
+function usbEsc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function fmtUsbBytes(n) {
+  n = Number(n) || 0;
+  const gb = 1024 ** 3, mb = 1024 ** 2;
+  if (n >= gb) return (n / gb).toFixed(1) + ' GB';
+  if (n >= mb) return (n / mb).toFixed(1) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+
+const USB_STATUS_TEXT = { ok: 'Import complete', partial: 'Partial import', failed: 'Import failed', nospace: 'Not enough disk space', empty: 'Empty pics folder' };
+
+function hideUsbModal() {
+  const ov = document.getElementById('usbModalOverlay');
+  if (ov) ov.classList.add('hidden');
+}
+
+async function checkUsbEvents() {
+  let r;
+  try { r = await api('/api/usb/events'); } catch (err) { return; }   // server briefly down: stay quiet
+  const unacked = (r.events || []).filter((e) => !e.acked);
+  if (!unacked.length) { usbShownId = null; hideUsbModal(); return; }
+  const ev = unacked[0];                    // newest first
+  if (ev.id === usbShownId) return;         // this import is already on screen
+  usbShownId = ev.id;
+  renderUsbModal(ev);
+}
+
+function renderUsbModal(ev) {
+  const rowHtml = [];
+  const add = (k, vHtml) => rowHtml.push('<div class="usb-row"><span class="k">' + usbEsc(k) + '</span><span>' + vHtml + '</span></div>');
+  add('Status', usbEsc(USB_STATUS_TEXT[ev.status] || ev.status));
+  add('Drive', ev.driveLabel ? '<em>&quot;' + usbEsc(ev.driveLabel) + '&quot;</em>' : '(unnamed drive)');
+  add('Imported from', '<code>' + usbEsc(ev.picsPath || '') + '</code>');
+  add('Copied', usbEsc((ev.filesCopied || 0) + ' file(s) — ' + fmtUsbBytes(ev.bytesCopied)));
+  if ((ev.renamed || 0) > 0) add('Renamed on clash', usbEsc(ev.renamed + ' got a "_1"/"_2" suffix so nothing was overwritten'));
+  const skipped = (ev.symlinksSkipped || 0) + (ev.illegalSkipped || 0);
+  if (skipped > 0) add('Skipped', usbEsc(skipped + ' item(s): symlinks or illegal characters in file names'));
+  const warns = ev.warnings || [];
+  const warnHtml = warns.length ? '<div class="usb-warns">' + warns.map((w) => usbEsc(w)).join('<br>') + '</div>' : '';
+  const t = ev.timestamp ? new Date(ev.timestamp).toLocaleString() : '';
+  document.getElementById('usbModalTitle').textContent = 'USB photo import';
+  document.getElementById('usbModalBody').innerHTML = rowHtml.join('') + warnHtml + (t ? '<p class="usb-time">Plugged in at ' + usbEsc(t) + '</p>' : '');
+  document.getElementById('usbModalOverlay').classList.remove('hidden');
+}
+
+function usbAckShown() {
+  const id = usbShownId;
+  usbShownId = null;
+  hideUsbModal();
+  if (id) api('/api/usb/events/' + encodeURIComponent(id) + '/ack', { method: 'POST' }).catch(() => {});   // if the ack fails, the next poll re-shows it
+}
+
+document.getElementById('usbOkBtn').addEventListener('click', usbAckShown);
+setInterval(checkUsbEvents, 4000);
+checkUsbEvents();
+
 $('addDisplayBtn').addEventListener('click', () => createDisplay($('dupSelect').value));
 
 refreshDisplays();

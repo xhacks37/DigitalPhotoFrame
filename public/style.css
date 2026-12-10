@@ -150,3 +150,15 @@ main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; d
 .field-inline input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 #wifiNetList option:checked, #wifiNetList option:hover { background: var(--card-2); }
 
+/* USB import modal */
+.usb-overlay { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.usb-overlay.hidden { display: none; }
+.usb-modal { width: min(480px, 100%); max-height: 80vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 60px rgba(0,0,0,.5); padding: 20px 24px; font-size: 13px; line-height: 1.55; }
+.usb-modal h2 { margin: 0 0 14px; font-size: 16px; color: var(--accent); }
+.usb-row { display: flex; gap: 10px; margin: 4px 0; align-items: baseline; }
+.usb-row .k { color: var(--muted); min-width: 92px; flex-shrink: 0; }
+.usb-modal code { background: var(--card-2); border-radius: 5px; padding: 1px 6px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.usb-warns { margin-top: 10px; padding: 9px 12px; border-radius: 9px; background: rgba(255,179,71,.08); border: 1px solid rgba(255,179,71,.35); color: #ffd2a1; font-size: 12.5px; line-height: 1.5; }
+.usb-time { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.usb-ok-btn { display: block; margin: 16px 0 0 auto; padding: 8px 26px; }
+

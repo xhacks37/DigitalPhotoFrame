@@ -44,6 +44,36 @@ photos/
 └── unsorted/            ← scratch pile; files here still show under "All folders"
 ```
 
+### Tag-drop folders (one photo, many folders)
+
+Want a photo in more than one folder without making a second copy on the SSD? Put it in a
+folder whose name is a comma-separated list of its destinations, for example:
+
+```
+photos/holidays/christmas/1991/craig,erin/photo.jpg
+```
+
+Within a few seconds the frame hard-links `photo.jpg` into **both** `.../1991/craig/` and
+`.../1991/erin/` (created automatically if missing), removes the source copy from the
+`craig,erin` folder, and deletes that folder once it is empty. The photo exists exactly once
+on disk but appears in every tagged folder — selecting either one in the Folder filter plays it.
+
+A **space inside a comma-separated tag nests it**, so `"christmas 1999,craig"` sends the photo
+into both `christmas/1999/` (created as nested folders) and `craig/`. Spaces only ever act
+inside comma-named bundles — ordinary folder names containing spaces are untouched.
+
+Rules and edge cases:
+
+- A directory is treated as a tag drop **only** when its name contains a comma; such folders are plumbing and never appear in the UI, the folder dropdown or the playlist themselves.
+- Each name segment (space-separated within a tag) may not contain `/`, `\`, leading dots, Windows-illegal characters (`<>:"|?*`) or control characters. If any segment is invalid the whole folder is ignored (logged once) and its files stay untouched; tags are capped at 8 nested levels.
+- If a file with the same name but different content already sits in one of the tag folders, nothing is overwritten: the photo waits in the bundle folder until you clear the conflict, after which linking resumes automatically on the next sweep.
+- Files are only linked after being quiet for ~2 seconds, so a photo still arriving over Samba is never half-linked.
+- Deleting one copy from a Windows PC (over the share) unlinks just that reference — the photo survives in the other tagged folders until the last one goes away.
+
+### USB auto-import
+
+Plug in any USB stick or card reader whose top-level folder is named `pics` and the frame copies everything inside it into the photo library automatically — tag-drop sub-folders (comma names) still get linked to their folders a few seconds later. Name clashes never overwrite an existing photo: the incoming file gets a `_1`, `_2` … suffix instead; symlinks are skipped, and an import is refused with a warning if it would leave less than 500 MB free on the SSD. Every import is reported in the web UI as a summary modal (files copied, size, renames, skips, warnings) with an **OK** button — the same message is logged to the server journal.
+
 How filtering decides what plays:
 
 - **"All folders"** (the default) shows every recognized image anywhere in `photos/`.

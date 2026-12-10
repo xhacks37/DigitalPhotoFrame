@@ -28,12 +28,16 @@ const { execFileSync } = require('child_process');
 const http = require('http');
 // WiFi setup + fallback-hotspot watchdog (NetworkManager/nmcli). See WIFI.md.
 const wifi = require('./wifi');
+// Tag-drop hard linker: folders named "tagA,tagB" distribute one photo into
+// several tag folders without duplicate copies. See taglinker.js + README.
+const tagLinker = require('./taglinker');
+const { UsbWatcher } = require('./usb-watcher');
 const APP_DIR = __dirname;
 const PHOTOS_DIR = path.join(APP_DIR, 'photos');
 const CURRENT_FILE = path.join(APP_DIR, 'current.json');
 const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
 const PORT = Number(process.env.PORT || 443); // HTTPS by default; $PORT overrides
-const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
+const ALLOWED_EXT = tagLinker.ALLOWED_EXTS;   // single source of truth (taglinker.js)
 const DEFAULT_SETTINGS = { interval: 10, rotation: 0, folderFilter: '' };
 const ALLOWED_ROTATIONS = new Set([0, 90, 180, 270]);
 
@@ -94,6 +98,7 @@ function buildFolderTree() {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
+      if (tagLinker.isTagBundleDirName(entry.name)) continue;   // tag-drop plumbing: never a folder choice
       const fullPath = path.join(dir, entry.name);
       const relPath = rel ? rel + '/' + entry.name : entry.name;
       folders.add(relPath);
@@ -396,9 +401,17 @@ function unlinkDisplayMirror(d) {
 // listPhotos(folderFilter) filters to photos inside the given folder (and subfolders).
 // An empty filter returns every photo.
 function listPhotos(folderFilter) {
-  const all = solvePhotos();
-  if (!folderFilter || folderFilter === '') return all;
-  return all.filter((p) => matchesFolderFilter(p.id, folderFilter));
+  let all = solvePhotos();
+  if (folderFilter && folderFilter !== '') all = all.filter((p) => matchesFolderFilter(p.id, folderFilter));
+  // Tag folders can hold hard-linked copies of one physical file. Play each
+  // file once even when several of its tag folders are selected (or none).
+  const seen = new Set();
+  return all.filter((p) => {
+    const key = p.dev + ':' + p.ino;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // Photo "id" is always a relative path within PHOTOS_DIR ("file.jpg" or "folder/file.jpg").
@@ -412,7 +425,10 @@ function walkPhotos() {
     for (const entry of entries) {
       const rel = relBase ? relBase + '/' + entry.name : entry.name;
       if (entry.isDirectory()) {
-        collect(path.join(dir, entry.name), rel);
+        // Tag-drop bundles ("craig,erin") are plumbing: taglinker.js hard-links
+        // their files into the real tag folders and removes them; they are never
+        // listed or played themselves.
+        if (!tagLinker.isTagBundleDirName(entry.name)) collect(path.join(dir, entry.name), rel);
       } else if (entry.isFile() && ALLOWED_EXT.has(path.extname(entry.name).toLowerCase())) {
         out.push(rel);
       }
@@ -430,15 +446,16 @@ function solvePhotos() {
       let st;
       try { st = fs.statSync(full); } catch { return null; }
       const base = path.basename(id, path.extname(id)).replace(/^(\d{13,}-[a-z0-9]{6}-)+/, '');
-      return { id, name: base, size: st.size, createdAt: st.mtime.toISOString() };
+      return { id, name: base, size: st.size, createdAt: st.mtime.toISOString(), dev: st.dev, ino: st.ino };
     })
     .filter(Boolean)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    // Stable order: newest first, ties broken on id, so hard-linked copies of
+    // one file always dedupe to the same entry (see listPhotos).
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 }
 
 // ---------------------------------------------------------------- routes
 app.get('/api/photos', (req, res) => {
-  scanRootForNewPhotos();
   const settings = readSettings();
   res.json({
      // The library shows every photo; folder filtering is applied via settings.
@@ -616,6 +633,18 @@ app.post('/api/current', (req, res) => {
 });
 
 
+// -------------------------------------------------------------- usb import API
+// Removable-drive imports report here; the settings UI polls /api/usb/events
+// and shows each unacked event as a modal, acking it when the user hits OK.
+app.get('/api/usb/events', (req, res) => {
+  res.json({ events: usbWatcher.listEvents() });
+});
+
+app.post('/api/usb/events/:id/ack', (req, res) => {
+  const acked = usbWatcher.ack(req.params.id);
+  res.json({ ok: true, acked });
+});
+
 // -------------------------------------------------------------- wifi setup API
 // WiFi management + fallback hotspot live in wifi.js. The control panel polls
 // /api/wifi/status and can scan, connect to a network, or configure the AP.
@@ -672,15 +701,15 @@ app.get('/display', (req, res) => {
 app.use('/photos', express.static(PHOTOS_DIR, { index: false, maxAge: '5m', dotfiles: 'deny' }));
 
 // -------------------------------------------------------- folder scanner
-// Periodically scan the photos root for newly dropped photos (the samba share
-// target). Photos are filtered by their path structure.
-// Timer-based rather than inotify because the share may be a network mount
-// where file-watch events are unreliable.
-function scanRootForNewPhotos() {
-  // No folder tagging anymore - photos are filtered by their path structure.
-}
-scanRootForNewPhotos();
-setInterval(scanRootForNewPhotos, 5000);
+// Tag-drop linker: hard-links photos from "tagA,tagB" folders into each tag
+// folder (see taglinker.js). onActed pushes a library update so kiosk displays
+// pick up freshly linked photos without waiting for the next unrelated event.
+new tagLinker.TagLinker(PHOTOS_DIR, { onActed: () => broadcastLibrary() }).start();
+
+// USB auto-import: a removable drive carrying a top-level "pics" folder gets its
+// contents copied into the library; completed imports surface in the UI as events.
+const usbWatcher = new UsbWatcher(PHOTOS_DIR, { onEvent: () => broadcastLibrary() });
+usbWatcher.start();
 
 // WiFi watchdog: when this machine has no Wi-Fi connection it starts
 // broadcasting the fallback hotspot (see WIFI.md) so the config UI stays

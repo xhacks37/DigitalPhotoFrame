@@ -109,6 +109,14 @@
     </section>
   </main>
   <footer class="foot"><span>Node · Express · browser kiosk display</span></footer>
+  <!-- USB import event modal -->
+  <div id="usbModalOverlay" class="usb-overlay hidden">
+    <div class="usb-modal" role="dialog" aria-modal="true" aria-labelledby="usbModalTitle">
+      <h2 id="usbModalTitle"></h2>
+      <div id="usbModalBody"></div>
+      <button type="button" class="btn usb-ok-btn" id="usbOkBtn">OK</button>
+    </div>
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="app.js"></script>
 
