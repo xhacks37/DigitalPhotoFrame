@@ -101,16 +101,18 @@ function parseTsv(out) {
 const ROOT_ACTIONS = new Set(['add', 'delete', 'modify', 'up', 'down', 'rescan']);
 
 function needsRoot(args) {
-  // nmcli subcommands: [tool, action, ...] e.g. ['connection','add'] or ['dev','wifi','list']
-  const a = args[0];
+  // nmcli subcommands: [tool, action, ...] e.g. ['connection','add'] or ['dev','wifi','list'].
+  // Global flags (-t, -g, ...) may come first; filter them so dispatch sees real verbs.
+  const cmd = args.filter((x) => !x.startsWith('-'));
+  const a = cmd[0];
   if (a === 'general' || a === 'device') return false; // only read-only usage here
   if (a === 'connection' || a === 'conn') {
     // subaction decides: show/list are read-only, add/delete/up/down/modify change state
-    return ROOT_ACTIONS.has(args[1] || '');
+    return ROOT_ACTIONS.has(cmd[1] || '');
   }
   if (a === 'dev') {
-    const second = args[1];
-    if (second === 'wifi') return ROOT_ACTIONS.has(args[2]); // only rescan is a write
+    const second = cmd[1];
+    if (second === 'wifi') return ROOT_ACTIONS.has(cmd[2]); // only rescan is a write
     return true;
   }
   return ROOT_ACTIONS.has(a);
@@ -416,11 +418,15 @@ function connectWifi(ssid, password) {
 
 function scan() {
   if (!ensurePrivileged()) return { networks: [], error: notPrivilegedError() };
-  // Ask for exactly three fields so parsing can't be confused by BSSIDs
-  // (their colons) or odd SSID names; nmcli escapes ':' inside values as '\:'
-  // and parseTsvLine() unescapes it again.
-  let res = runNm(['-t', 'dev', 'wifi', 'list', '--rescan', 'yes']);
-  if (!res.ok) res = runNm(['-t', 'dev', 'wifi', 'list']); // plain list as a fallback
+  // Kick off a fresh passive scan first — without it nmcli just lists whatever
+  // was cached, which can be empty or stale. Best effort; an in-flight scan is fine.
+  runNm(['dev', 'wifi', 'rescan']);
+  awaitSleep(1200);
+  // Ask for exactly three fields: plain `nmcli -t dev wifi list` starts with the
+  // IN-USE marker and BSSID columns, so r[0] isn't the SSID (it's empty unless
+  // this machine is connected to that very network). nmcli escapes ':' inside
+  // values as '\:' and parseTsvLine() unescapes it again.
+  let res = runNm(['-t', '-f', 'SSID,SIGNAL,SECURITY', 'dev', 'wifi', 'list']);
   if (!res.ok) return { networks: [], error: (res.stderr || res.stdout).trim().split(/\r?\n/)[0] || 'scan failed' };
 
   // rows: SSID:SIGNAL:SECURITY — keep the strongest entry per SSID
