@@ -20,8 +20,9 @@
 #      graphical session. The kiosk runs from a dedicated Firefox profile that
 #      never restores a previous or crashed session.
 #   6. Disables/removes the legacy Xorg+feh display service
-#   7. Keeps the screen always on (xset keep-awake in the kiosk unit +
-#      logind IdleAction=ignore + GNOME power idle as a fallback)
+#   7. Keeps the screen always on and never locks it (logind
+#      IdleAction=ignore + GNOME session/screensaver/power settings for
+#      "never idle-lock, never suspend" + xset keep-awake in the kiosk unit)
 #   8. Installs Samba and exposes /opt/photo-frame/photos as the
 #      "photos" network share (user: dpf; the share password is asked at install)
 #   9. Writes default rescue-hotspot settings (wifi.json) plus a sudoers rule
@@ -304,7 +305,7 @@ else
 fi
 
 # ----------------------------------------------------- keep screen on
-LOG "Keeping the screen always on"
+LOG "Keeping the screen always on and never locking it"
 
 # logind: never act on idle (no blanking/sleep/shutdown after idle). The
 # drop-in takes effect on the next boot; restarting systemd-logind would
@@ -315,18 +316,32 @@ cat > /etc/systemd/logind.conf.d/photo-frame.conf << 'EOF'
 IdleAction=ignore
 EOF
 
-# GNOME settings daemon idle timeout, best-effort (no session required):
-su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-timeout-ac 0' >/dev/null 2>&1 \
-  && LOG "GNOME power idle timeout set to 0 for $KIOSK_USER" \
-  || WARN "Could not set GNOME power idle now (no active session); set it later with: gsettings set org.gnome.settings-daemon.plugins.power sleep-timeout-ac 0"
+# GNOME desktop settings: never idle-lock and never suspend. These are
+# per-user dconf values that survive reboots, but they only stick if a
+# graphical session is running when we set them; without one we log a hint
+# (they take effect at the next login anyway, or can be re-applied manually).
+# NB: org.gnome.settings-daemon.plugins.power no longer HAS sleep-timeout-ac /
+# sleep-inactive-*-timeout on current GNOME — sleep-inactive-*-type 'nothing'
+# is the authoritative switch; timeouts are belt-and-braces on older versions.
+GNOME_KEEP_AWAKE_KEYS=(
+  # Session idle: 0 = never turn idle into a lock-screen event.
+  "org.gnome.desktop.session idle-delay 0"
+  # Screensaver / lock screen off in every way we can reach.
+  "org.gnome.desktop.screensaver lock-enabled false"
+  "org.gnome.desktop.screensaver idle-activation-enabled false"
+  "org.gnome.desktop.screensaver ubuntu-lock-on-suspend false"
+  # Power: never suspend on AC or battery; timeout 0 where the key still exists.
+  "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing"
+  "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing"
+  "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0"
+  "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0"
+)
+for kv in "${GNOME_KEEP_AWAKE_KEYS[@]}"; do
+  su - "$KIOSK_USER" -c "gsettings set $kv" >/dev/null 2>&1 \
+    && LOG "set: $kv" \
+    || WARN "could not set '$kv' now (no active session); it applies at next login or run manually: gsettings set $kv"
+done
 
-# Additional GNOME settings (best-effort):
-su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0' >/dev/null 2>&1 \
-  && LOG "GNOME screen blanking (AC) disabled for $KIOSK_USER" \
-  || WARN "Could not disable screen blanking (AC) now (no active session)"
-su - "$KIOSK_USER" -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0' >/dev/null 2>&1 \
-  && LOG "GNOME screen blanking (battery) disabled for $KIOSK_USER" \
-  || WARN "Could not disable screen blanking (battery) now (no active session)"
 su - "$KIOSK_USER" -c 'gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false' >/dev/null 2>&1 \
   && LOG "GNOME on-screen keyboard disabled for $KIOSK_USER" \
   || WARN "Could not disable on-screen keyboard now (no active session)"
