@@ -12,6 +12,9 @@ AppData/
 *.log
 screen.png
 
+# Session notes — contain WiFi credentials, never commit
+mobius-tasks-pending.md
+
 # Legacy Xorg+feh variant (superseded by the browser-kiosk build at root)
 photo-frame/
 
