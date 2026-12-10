@@ -541,6 +541,86 @@ $('apSaveBtn').addEventListener('click', apSave);
 refreshWifi().then(() => { if (lastWifiStatus) initApForm(lastWifiStatus); });
 setInterval(refreshWifi, 3000);
 
+// --- Forced password updates -------------------------------------------------
+// The installer defaults the rescue-hotspot and Samba share passwords to
+// "ChangeMe"; a blocking modal forces a real one before anything else matters.
+// The wifi flag rides along with every /api/wifi/status poll; the Samba flag is
+// a marker-file check on the server (/api/smb/password-status).
+const DEFAULT_PASSWORD = 'ChangeMe'; // keep in sync with wifi.js, the installer and server.js
+let secSmbUser = '';
+
+async function updateSecurityModal() {
+  const ov = $('secOverlay');
+  if (!ov) return;
+  const wifiDefault = !!(lastWifiStatus && lastWifiStatus.apPassword === DEFAULT_PASSWORD);
+  let smbDefault = false;
+  try {
+    const smb = await api('/api/smb/password-status');
+    secSmbUser = smb.user || '';
+    setSecSmbHint();
+    smbDefault = !!smb.default;
+  } catch (e) { return; } // server unreachable: leave the screen as-is
+  $('secWifiWrap').style.display = wifiDefault ? '' : 'none';
+  $('secSmbWrap').style.display = smbDefault ? '' : 'none';
+  if (!wifiDefault && !smbDefault) { ov.classList.add('hidden'); return; }
+  ov.classList.remove('hidden');
+}
+
+async function secWifiSet() {
+  const pw = ($('secWifiPass').value || '').trim();
+  const msg = $('secWifiMsg'), btn = $('secWifiSetBtn');
+  if (pw.length < 8 || pw.length > 63) { msg.textContent = 'New password must be 8-63 characters.'; return; }
+  btn.disabled = true;
+  msg.textContent = 'Saving…';
+  try {
+    await api('/api/wifi/hotspot', { method: 'PUT', body: JSON.stringify({ password: pw }) });
+    $('secWifiPass').value = '';
+    msg.textContent = '';
+    toast('\u2705 Rescue-hotspot password updated');
+    refreshWifi(); // pull fresh status; the flag should clear and close the dialog
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function secSmbSet() {
+  const pw = ($('secSmbPass').value || '').trim();
+  const msg = $('secSmbMsg'), btn = $('secSmbSetBtn');
+  if (pw.length < 8 || pw.length > 63) { msg.textContent = 'New password must be 8-63 characters.'; return; }
+  btn.disabled = true;
+  msg.textContent = 'Saving…';
+  try {
+    await api('/api/smb/password', { method: 'POST', body: JSON.stringify({ password: pw }) });
+    $('secSmbPass').value = '';
+    msg.textContent = '';
+    toast('\u2705 Samba share password updated');
+    updateSecurityModal(); // re-check flags; the marker is gone server-side
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+const $secWifiSetBtn = $('secWifiSetBtn');
+$secWifiSetBtn && $secWifiSetBtn.addEventListener('click', secWifiSet);
+const $secSmbSetBtn = $('secSmbSetBtn');
+$secSmbSetBtn && $secSmbSetBtn.addEventListener('click', secSmbSet);
+updateSecurityModal();               // first check right away
+setInterval(updateSecurityModal, 5000); // then keep the flags fresh
+
+// The Samba command hint rides along with every flag check.
+function setSecSmbHint() {
+  const el = $('secSmbCmd');
+  if (el && secSmbUser) el.textContent = 'sudo smbpasswd -a ' + secSmbUser;
+}
+
+// Kick off the first check as soon as the page loads; every wifi status refresh
+// also re-checks (see refreshWifi below).
+updateSecurityModal();
+
 // --- USB import events: poll for completed "pics" drive imports and show a modal for each one
 let usbShownId = null;   // id of the event currently displayed in the modal
 

@@ -105,12 +105,15 @@ The installer:
 2. clones the app from GitHub into `/opt/photo-frame`, **preserving** `photos/` and the JSON config files — re-runs refresh code while keeping your setup
 3. installs the config server as a systemd user service (`photo-frame.service`)
 4. installs a Firefox kiosk service that opens `https://127.0.0.1/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
-5. adds the Wi-Fi sudoers rule (`NOPASSWD: nmcli`) plus default hotspot settings in `wifi.json`
-6. sets up a Samba share named **photos** (password asked during install)
+5. adds the sudoers rule (`NOPASSWD: nmcli`, `smbpasswd`) plus default hotspot settings in `wifi.json`
+6. sets up a Samba share named **photos** (password defaults to `ChangeMe`)
 
-The installer **asks you for** the Samba share password and the rescue-hotspot
-password during setup (hidden input, 8–63 chars, no spaces) — there are no
-placeholder defaults. For unattended runs, preset them via environment instead:
+The installer does **not** prompt for secrets — it runs fully unattended.
+The Samba share password and the rescue-hotspot AP password both default to
+`ChangeMe`, and the config UI blocks until you replace them: while either is
+still on that default, a dialog forces a real 8–63 character password (the
+share can also be changed over SSH with `sudo smbpasswd -a <user>`). To skip
+the default entirely, preset them via environment:
 `SMB_PASSWORD=... WIFI_PASSWORD=... sudo bash install-photo-frame.sh`.
 
 To take a frame down again, **keeping your photos**:

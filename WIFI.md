@@ -11,8 +11,8 @@ if it ever loses Wi-Fi.
   NetworkManager (`nmcli`) and verifies the machine really landed on that network.
 - **Rescue hotspot**: a watchdog runs in the config server. Whenever this machine
   has *no* Wi-Fi connection of its own, it starts broadcasting a fallback access
-  point (default SSID `PhotoFrame-Setup`, password chosen during install, address
-  `192.168.42.1`). Join it from any phone or laptop and open the panel at
+  point (default SSID `PhotoFrame-Setup`, password defaults to `ChangeMe` until
+  replaced in the config UI, address `192.168.42.1`). Join it from any phone or laptop and open the panel at
   **https://192.168.42.1/** (port 443, self-signed certificate — your browser
   will ask you to accept it once) to fix the network settings. When Wi-Fi comes
   back, the hotspot switches itself off.
@@ -27,6 +27,7 @@ ordinary user service. `install-photo-frame.sh` installs this for you:
 ```text
 # /etc/sudoers.d/50-photo-frame-wifi  (chmod 440)
 <server-user> ALL=(ALL) NOPASSWD: /usr/bin/nmcli
+<server-user> ALL=(ALL) NOPASSWD: /usr/bin/smbpasswd   # forced default-password update (Samba share)
 ```
 
 If you run the app some other way, either install that sudoers rule or start the
@@ -39,13 +40,16 @@ shows a warning — everything else keeps working.
 {
   "enabled": true,
   "ssid": "PhotoFrame-Setup",
-  "password": "changeme12345678",
+  "password": "ChangeMe",
   "ip": "192.168.42.1"
 }
 ```
 
 - `enabled` — master switch for the rescue hotspot (also a checkbox in the panel)
-- `ssid` / `password` — credentials of the fallback AP (8–63 char password)
+- `ssid` / `password` — credentials of the fallback AP (8–63 char password; blank
+  = open network). The installer writes `ChangeMe` unless you preset
+  `WIFI_PASSWORD`; while that default is still saved, the config UI's blocking
+  "Replace default passwords" dialog forces a real one.
 - `ip` — IPv4 address of the AP; the panel URL becomes `https://<ip>/`
   (port 443 by default). The server's certificate chain covers this address and its
   root CA is installed as a trusted root on the frame itself, so the frame's own

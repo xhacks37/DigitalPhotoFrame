@@ -25,6 +25,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const os = require('os');
 const http = require('http');
 // WiFi setup + fallback-hotspot watchdog (NetworkManager/nmcli). See WIFI.md.
 const wifi = require('./wifi');
@@ -671,6 +672,46 @@ app.put('/api/wifi/hotspot', (req, res) => {
   res.status(r.ok ? 200 : 400).json(r);
 });
 
+// -------------------------------------------------------------- smb share password
+// The Samba share password is whatever the installer set; when it stayed on the
+// "ChangeMe" default the installer writes a marker next to server.js. The config
+// UI shows a forced-update prompt and this endpoint actually changes it.
+// Changing needs root's smbpasswd — the installer granted that command
+// passwordless via /etc/sudoers.d/50-photo-frame-wifi (see install script).
+const SMB_PASSWORD_MARKER = path.join(__dirname, '.smb-password-default');
+
+app.get('/api/smb/password-status', (req, res) => {
+  res.json({ default: fs.existsSync(SMB_PASSWORD_MARKER), user: os.userInfo().username });
+});
+
+app.post('/api/smb/password', (req, res) => {
+  const pw = typeof ((req.body || {}).password) === 'string' ? String(req.body.password).trim() : '';
+  if (!pw || pw.length < 8 || pw.length > 63) {
+    return res.status(400).json({ ok: false, error: 'New password must be 8-63 characters with no spaces.' });
+  }
+  const user = os.userInfo().username;
+  let known = false;
+  try {
+    known = execFileSync('pdbedit', ['-L'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\n')
+      .some((l) => l && l.split(':')[0] === user);
+  } catch (e) { known = false; }
+  try {
+    execFileSync('sudo', ['-n', '/usr/bin/smbpasswd'].concat(known ? [user] : ['-a', user]), {
+      input: pw + '\n' + pw + '\n',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
+    return res.status(known ? 500 : 400).json({
+      ok: false,
+      error: 'Could not set the Samba password (' + msg + '). Over SSH run: sudo smbpasswd -a ' + user,
+    });
+  }
+  try { fs.rmSync(SMB_PASSWORD_MARKER, { force: true }); } catch (e) {}
+  res.json({ ok: true });
+});
+
 // Simple one-shot current-photo endpoint used by framebuffer loops.
 // Root CA certificate — lets a phone/laptop download it and install it as a
 // trusted root. The installer also adds it to the system CA store; the kiosk's
@@ -788,6 +829,10 @@ io.on('connection', (socket) => {
 });
 
 const scheme = tlsCreds ? 'https' : 'http';
+if (fs.existsSync(path.join(__dirname, '.smb-password-default'))) {
+  console.warn('WARNING: Samba share password is still the install default ("ChangeMe") — change it in the config UI.');
+}
+
 httpServer.listen(PORT, () => {
   console.log('Photo frame ' + PORT + ' — config UI at ' + scheme + '://localhost:' + PORT + '/');
 });

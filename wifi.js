@@ -14,7 +14,7 @@
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
  *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, WPA2 password
- *    changeme12345678 — a blank password makes it an OPEN network (no security
+ *    ChangeMe — a blank password makes it an OPEN network (no security
  *    properties at all), for phones
  *    that repeatedly fail WPA2 joins); IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
  *    plain http on :3737 stays available for compatibility) and fix the
@@ -58,7 +58,7 @@ const HOTSPOT_CON_NAME = 'PhotoFrame-AP'; // stable NetworkManager connection na
 const DEFAULT_WIFI = {
   enabled: true,
   ssid: 'PhotoFrame-Setup',
-  password: 'changeme12345678',
+  password: 'ChangeMe', // keep in sync with the installer default and the UI's forced-update check
   ip: '192.168.42.1',
 };
 

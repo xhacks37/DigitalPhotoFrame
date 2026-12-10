@@ -27,9 +27,11 @@
 #      suspends + GNOME session/screensaver/power settings for "never idle-lock,
 #      never suspend" + xset keep-awake in the kiosk unit)
 #   8. Installs Samba and exposes /opt/photo-frame/photos as the
-#      "photos" network share (user: dpf; the share password is asked at install)
-#   9. Writes default rescue-hotspot settings (wifi.json) plus a sudoers rule
-#      letting the config server manage Wi-Fi via nmcli without a prompt. If
+#      "photos" network share (user: dpf; the share password defaults to
+#      ChangeMe and the config UI forces you to replace it)
+#   9. Writes default rescue-hotspot settings (wifi.json, password defaults to
+#      ChangeMe) plus a sudoers rule letting the config server manage Wi-Fi via
+#      nmcli and change its own Samba share password without a prompt. If
 #      this machine ever loses its Wi-Fi connection it starts broadcasting a
 #      fallback hotspot automatically, so you can still reach the panel and fix
 #      the network from any phone or laptop. See WIFI.md.
@@ -45,7 +47,8 @@
 #   PORT         config server port              (default: 443, HTTPS)
 #   KIOSK_URL    URL opened by the kiosk          (default: https://127.0.0.1:<PORT>/display?d=1)
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
-#   SMB_PASSWORD Samba share password             (asked at install; preset to skip the prompt)
+#   SMB_PASSWORD Samba share password             (default: ChangeMe; preset to override)
+#   WIFI_PASSWORD Rescue-hotspot AP password      (default: ChangeMe; preset to override)
 #   SMB_SHARE    Samba share name                 (default: photos)
 #   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
 #   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
@@ -80,34 +83,17 @@ KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
 PORT="${PORT:-443}"
 KIOSK_URL="${KIOSK_URL:-https://127.0.0.1:${PORT}/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
-# SMB_PASSWORD and WIFI_PASSWORD are asked interactively by ask_password below;
-# preset them in the environment (e.g. SMB_PASSWORD=... bash install-...) to skip prompts.
+# Both secrets default to "ChangeMe" so an install never blocks on prompts; the
+# config UI then forces a real password before the frame trusts either one.
+# Preset them in the environment (e.g. SMB_PASSWORD=... bash install-...) to keep
+# your own values instead of the default.
+WIFI_PASSWORD="${WIFI_PASSWORD:-ChangeMe}"
+SMB_PASSWORD="${SMB_PASSWORD:-ChangeMe}"
 SMB_SHARE="${SMB_SHARE:-photos}"
 
 LOG()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 WARN()  { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
-
-# Ask for a secret with hidden input. An existing environment variable wins, so
-# automation can preset it. Non-interactive runs (no TTY) must provide one —
-# no placeholder default is ever accepted.
-ask_password() {
-  local var="$1" label="$2" minlen="${3:-8}" maxlen="${4:-63}" val=""
-  if [[ -n "${!var:-}" ]]; then
-    LOG "$label (taken from environment: \$${var})"
-    return 0
-  fi
-  [[ -t 0 ]] || die "\$${var} is not set and stdin is not a terminal. Re-run interactively, or export ${var}=<password>."
-  while :; do
-    IFS= read -s -p "$label " val || true
-    echo >&2
-    if [[ ${#val} -lt $minlen ]]; then WARN "too short — at least $minlen characters"; continue; fi
-    if [[ ${#val} -gt $maxlen ]]; then WARN "too long — max $maxlen characters"; continue; fi
-    if [[ "$val" =~ [[:space:]] ]]; then WARN "no spaces allowed"; continue; fi
-    break
-  done
-  eval "$var=\"\$val\""
-}
 
 # ----------------------------------------------------- preflight
 STAGE="$(mktemp -d /tmp/photo-frame-src.XXXXXX)"
@@ -251,16 +237,21 @@ LOG "Setting up WiFi management + rescue hotspot defaults"
 # Wi-Fi needs NetworkManager access. Give it passwordless sudo for nmcli only.
 SUDOERS_FILE=/etc/sudoers.d/50-photo-frame-wifi
 cat > "$SUDOERS_FILE" << EOF
-# Photo frame: let $SERVER_USER manage Wi-Fi (NetworkManager) without a prompt.
-# Needed by the WiFi panel and the fallback-hotspot watchdog. Restrict this to
-# nmcli only — do not widen it.
+# Photo frame: let $SERVER_USER manage Wi-Fi (NetworkManager) and change its own
+# Samba share password without a prompt. Needed by the WiFi panel, the fallback-
+# hotspot watchdog and the config UI's forced-password-update endpoint. Restrict
+# this to nmcli and smbpasswd only — do not widen it.
 $SERVER_USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli
+$SERVER_USER ALL=(ALL) NOPASSWD: /usr/bin/smbpasswd
 EOF
 chmod 440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null 2>&1 || rm -f "$SUDOERS_FILE"
 
-# Rescue-hotspot password: asked during install unless WIFI_PASSWORD is preset.
-ask_password WIFI_PASSWORD "Rescue-hotspot password (8-63 chars, no spaces): " 8 63
+# Rescue-hotspot password: ChangeMe unless preset in the environment. The WiFi
+# panel in the config UI forces a real one whenever that default is still saved.
+if [[ "$WIFI_PASSWORD" == "ChangeMe" ]]; then
+  WARN "Rescue-hotspot password left at default 'ChangeMe' — replace it in the config UI (WiFi panel)"
+fi
 
 # Hotspot config (never clobber an existing wifi.json).
 if [[ ! -f "$APP_DIR/wifi.json" ]]; then
@@ -454,8 +445,16 @@ else
   WARN "Samba configuration check failed (testparm) — the share may not work"
 fi
 
-# Samba share password: asked during install unless SMB_PASSWORD is preset.
-ask_password SMB_PASSWORD "Samba password for the photos share (8-63 chars, no spaces): " 8 63
+# Samba share password: ChangeMe unless preset in the environment. The marker
+# file below lets the server (and thus the config UI) flag a still-default
+# password and force its replacement through POST /api/smb/password.
+if [[ "$SMB_PASSWORD" == "ChangeMe" ]]; then
+  WARN "Samba share password left at default 'ChangeMe' — replace it in the config UI"
+  touch "$APP_DIR/.smb-password-default"
+  chown "$SERVER_USER":"$SERVER_USER" "$APP_DIR/.smb-password-default"
+else
+  rm -f "$APP_DIR/.smb-password-default" 2>/dev/null || true
+fi
 
 # Set the Samba password (add if the user does not exist yet)
 if pdbedit -L 2>/dev/null | awk '{print $1}' | grep -qx "$SMB_USER"; then

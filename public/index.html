@@ -117,6 +117,35 @@
       <button type="button" class="btn usb-ok-btn" id="usbOkBtn">OK</button>
     </div>
   </div>
+  <!-- Forced password-update modal: shown while a secret is still on its install default -->
+  <div id="secOverlay" class="usb-overlay hidden">
+    <div class="usb-modal" role="dialog" aria-modal="true" aria-labelledby="secTitle">
+      <h2 id="secTitle">&#128274; Replace default passwords</h2>
+      <p>Some secrets are still on the installer's default, so anyone who can
+         see this network could guess them. Set real ones now &mdash; these panels
+         stay behind this dialog until you have.</p>
+      <div id="secWifiWrap">
+        <p><strong>Rescue-hotspot password</strong> &mdash; used by the fallback Wi-Fi network:</p>
+        <div class="field">
+          <label for="secWifiPass">New hotspot password (8&ndash;63 characters)</label>
+          <input id="secWifiPass" type="password" autocomplete="off" />
+        </div>
+        <button type="button" class="btn" id="secWifiSetBtn">Set hotspot password</button>
+        <span id="secWifiMsg" class="settings-status"></span>
+      </div>
+      <div id="secSmbWrap">
+        <p><strong>Samba share password</strong> &mdash; used when mounting the photos share:</p>
+        <div class="field">
+          <label for="secSmbPass">New share password (8&ndash;63 characters)</label>
+          <input id="secSmbPass" type="password" autocomplete="off" />
+        </div>
+        <button type="button" class="btn" id="secSmbSetBtn">Set share password</button>
+        <span id="secSmbMsg" class="settings-status"></span>
+        <p class="fineprint">Prefer the command line? Over SSH run: <code id="secSmbCmd"></code></p>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="app.js"></script>
 
