@@ -90,6 +90,10 @@ main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; d
 }
 .folder-checks .chk-row:hover { background: rgba(255, 255, 255, 0.05); }
 .folder-checks .chk-row input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+.chk-tools { display: flex; gap: 6px; margin: 2px 0 5px; }
+.mini-btn { font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); cursor: pointer; transition: filter .12s ease, border-color .12s ease; }
+.mini-btn:hover { filter: brightness(1.15); border-color: var(--accent); }
+.mini-btn:active { transform: translateY(1px); }
 
 /* Displays section — same look & feel as the main settings card */
 .displays-list { display: flex; flex-direction: column; gap: 16px; }

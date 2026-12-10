@@ -26,11 +26,16 @@ function selectedFolder() {
   return folderFilterValue(); // kept for compatibility with older call sites
 }
 
+// Bulk buttons live outside #folderChecks, so also suppress the
+// rewind-sync briefly after they fire (the box only guards focus).
+let folderBulkUntil = 0;
+
 function syncFolderSelection() {
   const box = $('folderChecks');
   if (!box) return;
   // Don't rewind while user is interacting with the folder filter.
   if (box.contains(document.activeElement)) return;
+  if (Date.now() < folderBulkUntil) return;
   const want = new Set(folderParts(state.settings.folderFilter || ''));
   for (const c of box.querySelectorAll('input[type=checkbox]')) {
     c.checked = want.has(c.value);
@@ -326,6 +331,20 @@ $('interval').addEventListener('change', () => autoSave(true));
 $('rotationSelect').addEventListener('change', () => autoSave(true));
 // Delegated on the container so it survives list re-renders.
 $('folderChecks').addEventListener('change', () => queueAutoSave(300));
+
+// "Select all" / "Clear" bulk toggles for the folder filter list.
+function setAllBoxes(on) {
+  const box = $('folderChecks');
+  if (!box) return;
+  const inputs = box.querySelectorAll('input[type=checkbox]');
+  if (!inputs.length) return;
+  folderBulkUntil = Date.now() + 1500;
+  for (const c of inputs) {
+    if (c.checked !== on) { c.checked = on; c.dispatchEvent(new Event('change', { bubbles: true })); }
+  }
+}
+if ($('chkAllBtn')) $('chkAllBtn').addEventListener('click', () => setAllBoxes(true));
+if ($('chkNoneBtn')) $('chkNoneBtn').addEventListener('click', () => setAllBoxes(false));
 
 // Photos arrive over the Samba share (see README); there is no web upload.
 const shot = document.getElementById('shot-input');
