@@ -14,7 +14,7 @@
 #     reinstall picks them up again exactly like an upgrade
 #   - removes the self-signed cert from the system trust store and refreshes
 #     update-ca-certificates
-#   - deletes /etc/sudoers.d/50-photo-frame-wifi (the NOPASSWD nmcli rule)
+#   - deletes /etc/sudoers.d/50-photo-frame-wifi (the full passwordless-sudo rule)
 #   - removes /etc/systemd/logind.conf.d/photo-frame.conf (IdleAction=ignore;
 #     effective on next boot — the installer avoided restarting logind so it
 #     wouldn't drop your session, and this script honors the same caution)

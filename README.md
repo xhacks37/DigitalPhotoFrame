@@ -109,7 +109,8 @@ The installer:
 2. clones the app from GitHub into `/opt/photo-frame`, **preserving** `photos/` and the JSON config files — re-runs refresh code while keeping your setup
 3. installs the config server as a systemd user service (`photo-frame.service`)
 4. installs a Firefox kiosk service that opens `https://127.0.0.1/display?d=1` fullscreen at login, with DPMS/screensaver disabled and logind idle ignored
-5. adds the sudoers rule (`NOPASSWD: nmcli`, `smbpasswd`) plus default hotspot settings in `wifi.json`
+5. adds a sudoers drop-in granting full passwordless sudo plus default hotspot
+   settings in `wifi.json`
 6. with `--beta` only: installs Samba if missing and sets up a share named
    **photos** (password defaults to `ChangeMe`). A normal install never touches
    SMB — manage an existing share manually, or re-run with `--beta`
@@ -129,7 +130,8 @@ sudo bash uninstall-photo-frame.sh   # undoes everything except files in photos/
 ```
 
 It reverses every side effect of the installer (systemd services + login autostart, the
-trust-store cert, the nmcli sudo rule, logind/GNOME keep-awake tweaks, and the Samba share)
+trust-store cert, the sudoers drop-in, logind/GNOME keep-awake tweaks, and the
+Samba share)
 but leaves `photos/` untouched so a later reinstall picks up exactly where you left off.
 Options: `--remove-photos` (destructive, requires typing a confirmation phrase),
 `--keep-config` (also keeps the JSON config files). See the script header for details.

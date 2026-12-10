@@ -32,8 +32,9 @@
 #      install never touches SMB — manage an existing share manually or re-run
 #      with --beta.
 #   9. Writes default rescue-hotspot settings (wifi.json, password defaults to
-#      ChangeMe) plus a sudoers rule letting the config server manage Wi-Fi via
-#      nmcli and change its own Samba share password without a prompt. If
+#      ChangeMe) plus a sudoers drop-in giving $SERVER_USER full passwordless
+#      sudo (Wi-Fi panel, fallback-hotspot watchdog, forced-password updates,
+#      service management and admin over SSH). If
 #      this machine ever loses its Wi-Fi connection it starts broadcasting a
 #      fallback hotspot automatically, so you can still reach the panel and fix
 #      the network from any phone or laptop. See WIFI.md.
@@ -289,16 +290,15 @@ fi
 # ----------------------------------------------------- wifi (fallback hotspot)
 LOG "Setting up WiFi management + rescue hotspot defaults"
 
-# The config server runs as an ordinary user service, but changing this machine's
-# Wi-Fi needs NetworkManager access. Give it passwordless sudo for nmcli only.
+# The config server runs as an ordinary user service, but admin tasks (Wi-Fi,
+# service restarts, package installs) need root without a prompt — this frame is
+# managed remotely over SSH/Tailscale. Give it full passwordless sudo.
 SUDOERS_FILE=/etc/sudoers.d/50-photo-frame-wifi
 cat > "$SUDOERS_FILE" << EOF
-# Photo frame: let $SERVER_USER manage Wi-Fi (NetworkManager) and change its own
-# Samba share password without a prompt. Needed by the WiFi panel, the fallback-
-# hotspot watchdog and the config UI's forced-password-update endpoint. Restrict
-# this to nmcli and smbpasswd only — do not widen it.
-$SERVER_USER ALL=(ALL) NOPASSWD: /usr/bin/nmcli
-$SERVER_USER ALL=(ALL) NOPASSWD: /usr/bin/smbpasswd
+# Photo frame: full passwordless sudo for $SERVER_USER (the config server user
+# and the SSH login). Needed by the WiFi panel, the fallback-hotspot watchdog,
+# the config UI's forced-password-update endpoint and general administration.
+$SERVER_USER ALL=(ALL) NOPASSWD: ALL
 EOF
 chmod 440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null 2>&1 || rm -f "$SUDOERS_FILE"
