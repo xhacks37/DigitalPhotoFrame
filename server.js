@@ -562,6 +562,9 @@ app.post('/api/displays', (req, res) => {
     // Legacy shorthand: mirror of the master display (display 1).
     body.duplicateOf = MASTER_DISPLAY_ID;
   }
+  // The panel's "Free display" option posts an empty string; Number("") is 0,
+  // which trips the lookup below. Any blank value means "no duplicate source".
+  if (typeof body.duplicateOf === 'string' && !body.duplicateOf.trim()) body.duplicateOf = null;
   if (body.duplicateOf !== undefined && body.duplicateOf !== null) {
     const dupId = Number(body.duplicateOf);
     const src = Number.isInteger(dupId) ? findDisplay(dupId) : null;
