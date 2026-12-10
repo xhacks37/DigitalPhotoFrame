@@ -13,8 +13,9 @@
  *
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
- *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, password changeme12345678,
- *    IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
+ *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, WPA2 password
+ *    changeme12345678 — a blank password makes it an OPEN network, for phones
+ *    that repeatedly fail WPA2 joins); IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
  *    plain http on :3737 stays available for compatibility) and fix the
  *    network settings from the web UI. When the machine is back on a real network,
  *    the AP is switched off.
@@ -280,6 +281,8 @@ function upHotspot(cfg) {
     return { ok: false, error: 'Could not remove old AP profile: ' + (del.stderr || del.stdout).trim().split(/\r?\n/)[0] };
   }
 
+  const apPw = String(cfg.password || '').trim();
+
   const common = [
     'connection', 'add', 'type', 'wifi',
     'ifname', iface,
@@ -292,8 +295,8 @@ function upHotspot(cfg) {
     'ipv4.method', 'shared',
     'ipv6.method', 'ignore',
     '802-11-wireless.mode', 'ap',
-    'wifi-sec.key-mgmt', 'wpa-psk',
-    'wifi-sec.psk', cfg.password,
+    // Blank password = open network (key-mgmt none, no psk). Non-blank stays WPA2.
+    ...apPw ? ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', apPw] : ['wifi-sec.key-mgmt', 'none'], 
     'connection.autoconnect', 'no',
   ];
 
