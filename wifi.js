@@ -14,7 +14,8 @@
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
  *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, WPA2 password
- *    changeme12345678 — a blank password makes it an OPEN network, for phones
+ *    changeme12345678 — a blank password makes it an OPEN network (no security
+ *    properties at all), for phones
  *    that repeatedly fail WPA2 joins); IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
  *    plain http on :3737 stays available for compatibility) and fix the
  *    network settings from the web UI. When the machine is back on a real network,
@@ -295,8 +296,10 @@ function upHotspot(cfg) {
     'ipv4.method', 'shared',
     'ipv6.method', 'ignore',
     '802-11-wireless.mode', 'ap',
-    // Blank password = open network (key-mgmt none, no psk). Non-blank stays WPA2.
-    ...apPw ? ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', apPw] : ['wifi-sec.key-mgmt', 'none'], 
+    // Blank password = OPEN network: omit every wifi-sec property. nmcli treats
+    // key-mgmt=none as WEP and then prompts for a wep-key0 it can't supply in a
+    // daemon, so an open profile must simply carry no security settings at all.
+    ...apPw ? ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', apPw] : [],
     'connection.autoconnect', 'no',
   ];
 
