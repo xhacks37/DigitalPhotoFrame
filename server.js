@@ -78,9 +78,18 @@ function writeJsonTmp(file, obj) {
 
 // --------------------------------------------------------- folder helpers
 // Filter photos by folder path prefix. An empty filter matches all photos.
+// Folder filter accepts a comma-separated list or an array; empty = everything.
+function filterParts(raw) {
+  if (raw == null || raw === '') return [];
+  const parts = Array.isArray(raw) ? raw : String(raw).split(',');
+  return parts.map((p) => String(p).trim()).filter(Boolean);
+}
+
 function matchesFolderFilter(photoId, folderFilter) {
-  if (!folderFilter || folderFilter === '') return true;
-  return photoId.startsWith(folderFilter + '/') || photoId === folderFilter;
+  const parts = filterParts(folderFilter);
+  if (!parts.length) return true;
+  // OR across the selected folders: exact match or any subfolder of one.
+  return parts.some((p) => photoId.startsWith(p + '/') || photoId === p);
 }
 
 // Walk the photos directory and collect folder structure for the UI dropdown.
@@ -107,7 +116,7 @@ function readSettings() {
     const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
     const interval = Number.isInteger(raw.interval) && raw.interval >= 0 && raw.interval <= 3600 ? raw.interval : DEFAULT_SETTINGS.interval;
     const rotation = Number.isInteger(raw.rotation) && ALLOWED_ROTATIONS.has(raw.rotation) ? raw.rotation : 0;
-    const folderFilter = typeof raw.folderFilter === 'string' ? raw.folderFilter.trim() : '';
+    const folderFilter = Array.isArray(raw.folderFilter) ? filterParts(raw.folderFilter).join(',') : (typeof raw.folderFilter === 'string' ? raw.folderFilter.trim() : '');
     return { interval, rotation, folderFilter };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -221,7 +230,7 @@ function loadDisplays() {
     const parsed = list
       .filter((d) => d && Number.isInteger(d.id))
       .map((d) => {
-        const folderFilter = typeof d.folderFilter === 'string' ? d.folderFilter.trim() : '';
+        const folderFilter = Array.isArray(d.folderFilter) ? filterParts(d.folderFilter).join(',') : (typeof d.folderFilter === 'string' ? d.folderFilter.trim() : '');
         const collection = typeof d.collection === 'string' ? d.collection.trim() : '';
         // Legacy X-display mirror (group:'main') no longer exists — drop it.
         const group = typeof d.group !== 'string' && Number.isInteger(d.group) ? d.group : null;
@@ -397,7 +406,8 @@ function normalizeDisplayPatch(body, d) {
     out.rotation = v;
   }
   if (body.folderFilter !== undefined && body.folderFilter !== null) {
-    const v = typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '';
+    const v = Array.isArray(body.folderFilter) ? filterParts(body.folderFilter).join(',')
+      : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '');
     out.folderFilter = v;
   }
   if (body.collection !== undefined && body.collection !== null) {
@@ -530,7 +540,9 @@ app.post('/api/settings', (req, res) => {
     return res.status(400).json({ error: 'Rotation must be one of 0, 90, 180 or 270 degrees' });
   }
 
-  const folderFilter = body.folderFilter === undefined || body.folderFilter === null ? current.folderFilter : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : '');
+  const folderFilter = body.folderFilter === undefined || body.folderFilter === null ? current.folderFilter
+    : (Array.isArray(body.folderFilter) ? filterParts(body.folderFilter).join(',')
+      : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : ''));
   const settings = { interval, rotation, folderFilter };
   writeSettings(settings);
   res.json(readSettings());

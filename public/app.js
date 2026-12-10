@@ -2,22 +2,39 @@
 const $ = (id) => document.getElementById(id);
 const state = { photos: [], settings: { interval: 10, rotation: 0, folderFilter: '' }, folders: [], albums: [] };
 
+// Folder filter is now multi-select: a comma-joined list of checked folder paths.
+function folderParts(filter) {
+  if (!filter) return [];
+  const parts = Array.isArray(filter) ? filter : String(filter).split(',');
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+// Client-side mirror of server matchesFolderFilter(): OR over the selected folders.
+function folderMatches(photoId, filter) {
+  const parts = folderParts(filter);
+  if (!parts.length) return true;
+  return parts.some((p) => photoId.startsWith(p + '/') || photoId === p);
+}
+
+function folderFilterValue() {
+  const box = $('folderChecks');
+  if (!box) return '';
+  return [...box.querySelectorAll('input[type=checkbox]:checked')].map((i) => i.value).join(',');
+}
+
 function selectedFolder() {
-  const sel = $('folderSelect');
-  return sel ? sel.value : '';
+  return folderFilterValue(); // kept for compatibility with older call sites
 }
 
 function syncFolderSelection() {
-  const sel = $('folderSelect');
-  if (!sel) return;
+  const box = $('folderChecks');
+  if (!box) return;
   // Don't rewind while user is interacting with the folder filter.
-  if (sel && sel.contains(document.activeElement)) return;
-  if (document.activeElement && sel !== document.activeElement && !sel.contains(document.activeElement)) {
-    // Allow updating value when focus is elsewhere
-  } else if (sel === document.activeElement) {
-    return;
+  if (box.contains(document.activeElement)) return;
+  const want = new Set(folderParts(state.settings.folderFilter || ''));
+  for (const c of box.querySelectorAll('input[type=checkbox]')) {
+    c.checked = want.has(c.value);
   }
-  sel.value = state.settings.folderFilter || '';
 }
 
 function toast(msg, isErr) {
@@ -54,8 +71,9 @@ function syncSettingsInputs() {
   const status = $('settingsStatus');
   if (status) {
     const folderFilter = state.settings.folderFilter || '';
-    const playable = state.photos.filter((p) => !folderFilter || p.id.startsWith(folderFilter + '/') || p.id === folderFilter).length;
-    const filterText = folderFilter ? ' in "' + folderFilter.replace(/\//g, '/') + '"' : ' (all photos)';
+    const playable = state.photos.filter((p) => folderMatches(p.id, folderFilter)).length;
+    const parts = folderParts(folderFilter);
+    const filterText = parts.length ? ' in "' + parts.slice(0, 3).join(', ') + (parts.length > 3 ? ', \u2026' : '') + '"' : ' (all photos)';
     status.textContent = state.settings.interval === 0
       ? 'Single photo mode' + (state.settings.rotation ? ' — rotated ' + state.settings.rotation + '\u00b0' : '')
       : 'Looping every ' + state.settings.interval + 's \u2014 ' + playable + ' photo' + (playable === 1 ? '' : 's') + ' playable' + filterText + (state.settings.rotation ? ' \u2014 rotated ' + state.settings.rotation + '\u00b0' : '');
@@ -92,19 +110,27 @@ async function loadFolders() {
   }
 }
 
+// Build the multi-select checkbox list, indented by folder depth.
 function populateFolderSelect() {
-  const sel = $('folderSelect');
-  if (!sel) return;
-  const prev = sel.value;
-  // Build hierarchical HTML with indentation based on depth
-  let html = '<option value="">All folders</option>';
+  const box = $('folderChecks');
+  if (!box) return;
+  box.innerHTML = '';
+  const want = new Set(folderParts(state.settings.folderFilter || ''));
   for (const folder of state.folders) {
-    const depth = folder.split('/').length;
-    const indent = '&nbsp;'.repeat(depth * 2);
-    const name = folder.split('/').pop();
-    html += '<option value="' + folder + '"' + (folder === prev ? ' selected' : '') + '>' + indent + name + '</option>';
+    const depth = Math.max(1, folder.split('/').length);
+    const row = document.createElement('label');
+    row.className = 'chk-row';
+    row.style.paddingLeft = ((depth - 1) * 14 + 2) + 'px';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = folder;
+    cb.checked = want.has(folder);
+    const name = document.createElement('span');
+    name.textContent = folder.split('/').pop() || folder;
+    row.append(cb, name);
+    box.appendChild(row);
   }
-  sel.innerHTML = html;
+  if (!box.children.length) box.innerHTML = '<span style="color:var(--muted);font-size:13px">No folders found yet.</span>';
 }
 
 // ---------------------------------------------------------------- collections
@@ -269,10 +295,9 @@ async function autoSave(immediate = false) {
   if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
   const intervalInput = $('interval');
   const rotationSelect = $('rotationSelect');
-  const folderSelect = $('folderSelect');
   const interval = parseInt(intervalInput.value, 10);
   const rotation = rotationSelect.value ? Number(rotationSelect.value) : 0;
-  const folderFilter = folderSelect ? folderSelect.value : '';
+  const folderFilter = folderFilterValue();
   if (!Number.isFinite(interval) || interval < 0 || interval > 3600) {
     setAutoSaveStatus('invalid interval', 'err');
     return;
@@ -299,7 +324,8 @@ function queueAutoSave(debounceMs) {
 // Interval & rotation commit immediately; folder selection debounces.
 $('interval').addEventListener('change', () => autoSave(true));
 $('rotationSelect').addEventListener('change', () => autoSave(true));
-$('folderSelect').addEventListener('change', () => queueAutoSave(300));
+// Delegated on the container so it survives list re-renders.
+$('folderChecks').addEventListener('change', () => queueAutoSave(300));
 
 // Photos arrive over the Samba share (see README); there is no web upload.
 const shot = document.getElementById('shot-input');
