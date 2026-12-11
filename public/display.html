@@ -29,6 +29,15 @@
   }
   #fsBtn:hover { background: rgba(0,0,0,.75); }
   #fsBtn:focus-visible { outline: 2px solid #ffb347; outline-offset: 2px; }
+  /* Hotspot QR overlay: replaces the slideshow while the fallback AP is running */
+  #hotspotOverlay { position: fixed; inset: 0; z-index: 5; background: #000; display: flex; align-items: center; justify-content: center; text-align: center; color: #e8edf5; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #hotspotOverlay[hidden] { display: none; }
+  .hs-panel { padding: 4vmin 6vmin; max-width: min(92vw, 760px); }
+  .hs-panel h1 { font-size: clamp(22px, 5.2vmin, 46px); margin: 0 0 2.4vmin; font-weight: 600; letter-spacing: .4px; }
+  .hs-panel img#hsQr { width: min(38vmin, 440px); height: auto; border-radius: 14px; background: #fff; padding: 5%; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
+  .hs-sub { font-size: clamp(16px, 3.7vmin, 32px); margin: 2.4vmin auto 0; letter-spacing: .6px; }
+  .hs-url { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: clamp(18px, 4.2vmin, 36px); margin: 1.8vmin auto 0; word-break: break-all; color: #ffb347; }
+  .hs-note { font-size: clamp(13px, 2.9vmin, 23px); color: #b9c1cf; margin: 2.6vmin auto 0; max-width: 62ch; line-height: 1.45; }
   @media (prefers-reduced-motion: reduce) { #stage, #stage img { transition: none !important; } }
 </style>
 </head>
@@ -37,6 +46,15 @@
   <img id="img" alt="" />
 </div>
 <button id="fsBtn" aria-label="Toggle fullscreen" style="display:none">⛶ Fullscreen</button>
+<div id="hotspotOverlay" hidden aria-label="Hotspot setup instructions">
+  <div class="hs-panel">
+    <h1 id="hsTitle"></h1>
+    <img id="hsQr" alt="QR code" />
+    <p class="hs-sub" id="hsSub"></p>
+    <p class="hs-url" id="hsUrl" hidden></p>
+    <p class="hs-note" id="hsNote"></p>
+  </div>
+</div>
 <script src="/socket.io/socket.io.js"></script>
 <script>
 (function () {
@@ -151,6 +169,7 @@
       document.title = 'Photo Frame — display not found';
       fsBtn.style.display = '';
     }
+    if (data.hotspot) applyHotspot(data.hotspot);
     render();
   });
   socket.on('state', function (s) { if (dispMode) return; state = s || null; render(); });
@@ -168,6 +187,51 @@
   fsBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleFullscreen(); });
   stage.addEventListener('dblclick', toggleFullscreen);
   document.addEventListener('keydown', function (e) { if (e.key === 'f' || e.key === 'F') toggleFullscreen(); });
+
+  // ---- Hotspot QR overlay --------------------------------------------------
+  var hsOverlay = document.getElementById('hotspotOverlay');
+  var hsTitle = document.getElementById('hsTitle');
+  var hsQr = document.getElementById('hsQr');
+  var hsSub = document.getElementById('hsSub');
+  var hsUrl = document.getElementById('hsUrl');
+  var hsNote = document.getElementById('hsNote');
+
+  function qrSrc(text) { return '/api/qr?text=' + encodeURIComponent(text); }
+
+  // "WIFI:" join string understood by Android/iOS/Windows camera scanners.
+  function wifiJoinText(ssid, pass) {
+    if (pass) return 'WIFI:T:WPA2;S:' + ssid + ';P:' + pass + ';;';
+    return 'WIFI:S:' + ssid + ';T:open;;';
+  }
+
+  function applyHotspot(h) {
+    if (!h || !h.active) { hsOverlay.hidden = true; return; }
+    hsOverlay.hidden = false;
+    var joined = typeof h.clients === 'number' && h.clients >= 1;
+    if (joined && h.url) {
+      // Someone is already on the AP: point them at the panel without typing.
+      hsTitle.textContent = 'Open the setup panel';
+      hsQr.src = qrSrc(h.url);
+      hsSub.textContent = '';
+      hsUrl.hidden = false;
+      hsUrl.textContent = h.url;
+      hsNote.textContent = 'Scan the code with your phone — or type this address into it. Your phone may warn about the security certificate; that is expected, tap continue to go on.';
+    } else {
+      // No client yet: show how to join the frame’s Wi-Fi.
+      hsTitle.textContent = 'Join the frame\'s Wi-Fi';
+      hsQr.src = qrSrc(wifiJoinText(h.ssid || '', h.password || ''));
+      var detail = [];
+      if (h.ssid) detail.push('Network: ' + h.ssid);
+      if (h.password) { detail.push('Password: ' + h.password); } else { detail.push('Open network — no password'); }
+      hsSub.textContent = detail.join(' · ');
+      hsUrl.hidden = true;
+      hsNote.textContent = '';
+    }
+  }
+
+  socket.on('hotspot', applyHotspot);
+  // Sync once on page load in case the AP came up before this window connected.
+  fetch('/api/hotspot').then(function (r) { return r.json(); }).then(applyHotspot).catch(function () {});
 
   window.addEventListener('resize', function () { applyRotation(lastRotation); });
 })();

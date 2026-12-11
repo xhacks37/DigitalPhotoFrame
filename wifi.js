@@ -512,8 +512,27 @@ function startWatchdog(intervalMs = 5000) {
   timer.unref();
 }
 
+// Number of stations currently associated with the fallback hotspot interface.
+// Uses `iw dev <iface> station dump`; returns -1 when iw is missing or cannot
+// be run — callers treat any non-positive value as "no clients observed" so a
+// machine without iw simply stays on the join-QR stage. The installer adds iw
+// to its dependency list.
+function apClientCount() {
+  const iface = getIface();
+  if (!iface) return -1;
+  let argv = ['iw', 'dev', iface, 'station', 'dump'];
+  // The server usually runs as a root systemd service; prefix sudo -n otherwise.
+  if (!NO_SUDO && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    argv = ['sudo', '-n'].concat(argv);
+  }
+  const res = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  if (!res || res.error || typeof res.status !== 'number' || res.status !== 0) return -1;
+  return (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+}
+
 module.exports = {
   status: statusSnapshot,
+  apClientCount,
   scan,
   connectWifi,
   setHotspot,

@@ -7,7 +7,9 @@
 #   sudo bash install-photo-frame.sh [--beta] [--tailscale] [branch-or-tag]
 #
 # What it does:
-#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync) plus
+#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, iw — iw lists
+#      stations associated with the fallback hotspot so the display can tell when
+#      someone has joined the AP) plus
 #      openssh-server, enabled at boot so the frame stays remotely administrable
 #      over LAN (Tailscale keeps working too).
 #   2. Clones the app from GitHub into /opt/photo-frame. Existing data is
@@ -124,7 +126,7 @@ done
 LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, openssh-server)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server
+apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server iw
 
 # SSH for remote maintenance (LAN access; Tailscale keeps working too).
 if systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1; then

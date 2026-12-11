@@ -13,6 +13,7 @@ Tested target: full desktop **Ubuntu 26.04**, Firefox as the kiosk display. The 
 ## Features
 
 - 📥 **Photos arrive over Samba** — drop image files onto the frame's `photos` share (`\\<frame-host>\photos`, set up only on installs run with --beta); there is no web upload. Files are served read-only under `/photos`.
+- 📶 **Hotspot QR codes** — while the frame broadcasts its fallback hotspot, the display shows a scannable code to join that Wi-Fi; once a device connects it swaps to a second code pointing at the setup panel, so nobody has to type anything
 - 🔄 **Playback control** — time between photos, screen rotation (0°/90°/180°/270°), and a folder filter that limits which subfolders of `photos/` are shown
 - 🖥️ **Multiple displays** — duplicate the master into extra screens (`/display?d=2`, …); each can get its own name, interval and rotation
 - 🔁 **Kiosk mode** — systemd services keep the server running and launch the browser fullscreen with the screen always-on (see `install-photo-frame.sh`)

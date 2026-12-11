@@ -653,6 +653,44 @@ app.get('/api/wifi/status', (req, res) => {
   res.json(wifi.status());
 });
 
+// -------------------------------------------------------------- hotspot QR codes
+// When the frame drops to its fallback hotspot the display page shows join
+// instructions with a QR code; once a client is on the AP it swaps to a panel
+// URL QR so nobody has to type anything. Images are rendered server-side
+// (offline-safe — no CDN) and cached.
+const qrCache = new Map(); // text -> PNG buffer
+app.get('/api/qr', async (req, res) => {
+  const text = String(req.query.text || '');
+  if (!text) return res.status(400).json({ error: 'missing text' });
+  try {
+    let buf = qrCache.get(text);
+    if (!buf) {
+      buf = await require('qrcode').toBuffer(text, { type: 'png', width: 640, margin: 1 });
+      if (qrCache.size > 32) qrCache.clear();
+      qrCache.set(text, buf);
+    }
+    res.type('image/png').set('Cache-Control', 'public, max-age=3600').send(buf);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Everything the display page needs for its hotspot overlay in one payload.
+function hotspotScreen() {
+  const s = wifi.status();
+  const active = !!(s.available && s.mode === 'ap' && s.apRunning);
+  return {
+    active,
+    ssid: active ? (s.apSsid || '') : '',
+    password: active ? (s.apPassword || '') : '',
+    url: active ? (s.apUrl || '') : '',
+    clients: active ? wifi.apClientCount() : 0, // -1 when iw is unavailable
+  };
+}
+app.get('/api/hotspot', (req, res) => {
+  res.json(hotspotScreen());
+});
+
 app.post('/api/wifi/scan', (req, res) => {
   const r = wifi.scan();
   const networks = r.networks || [];
@@ -757,6 +795,20 @@ usbWatcher.start();
 // reachable; when Wi-Fi comes back, the AP is switched off.
 if (!process.env.PHOTOFRAME_DISABLE_WIFI) wifi.startWatchdog();
 
+// Push hotspot QR state to connected displays whenever it changes (the AP
+// watchdog itself runs in wifi.js; this only mirrors its outcome over Socket.IO).
+let lastHotspotSig = '';
+setInterval(() => {
+  if (!io) return;
+  const h = hotspotScreen();
+  const stage = h.active && h.clients >= 1 ? 'joined' : 'join';
+  const sig = [h.active, h.ssid, h.password ? 'p' : '', h.url, stage].join('|');
+  if (sig !== lastHotspotSig) {
+    lastHotspotSig = sig;
+    io.emit('hotspot', h);
+  }
+}, 2000).unref();
+
 // -------------------------------------------------------------- realtime sync
 // The browser display (/display) is kept in step with the config server by
 // pushing updates over Socket.IO instead of polling. The config server advances
@@ -799,7 +851,7 @@ io.on('connection', (socket) => {
   if (disp) {
     // A window viewing one of the independent displays: follow that display only.
     socket.join('display:' + disp.id);
-    socket.emit('init', { state: displayState(disp), library: currentLibrary(), display: { id: disp.id, name: disp.name, master: disp.id === MASTER_DISPLAY_ID } });
+    socket.emit('init', { state: displayState(disp), library: currentLibrary(), display: { id: disp.id, name: disp.name, master: disp.id === MASTER_DISPLAY_ID }, hotspot: hotspotScreen() });
     const n = (displayPresence.get(disp.id) || 0) + 1;
     displayPresence.set(disp.id, n);
     if (n === 1 && displayDeleteTimers.has(disp.id)) {
@@ -825,7 +877,7 @@ io.on('connection', (socket) => {
     });
     return;
   }
-  socket.emit('init', { state: displayState(findDisplay(MASTER_DISPLAY_ID)), library: currentLibrary(), displayError: 'Display not found' });
+  socket.emit('init', { state: displayState(findDisplay(MASTER_DISPLAY_ID)), library: currentLibrary(), displayError: 'Display not found', hotspot: hotspotScreen() });
 });
 
 const scheme = tlsCreds ? 'https' : 'http';
