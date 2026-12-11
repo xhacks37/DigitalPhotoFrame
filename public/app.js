@@ -686,3 +686,62 @@ $('addDisplayBtn').addEventListener('click', () => createDisplay($('dupSelect').
 
 refreshDisplays();
 setInterval(refreshDisplays, 5000);
+
+// ---- tailscale login QR (settings UI) ------------------------------------
+let tsAuthUrl = '';
+
+function renderTailscale(s) {
+  const line = $('tsLine'), btn = $('tsLoginBtn'), box = $('tsQrBox'), img = $('tsQrImg'), wrap = $('tsAuthWrap');
+  if (!line || !btn || !box) return;
+  box.hidden = true;
+  wrap.innerHTML = '';
+  btn.disabled = false;
+  btn.textContent = 'Show login QR';
+
+  if (!s || !s.available) {
+    line.textContent = (s && s.error)
+      ? 'Tailscale check failed: ' + s.error
+      : 'Tailscale is not installed on this frame yet — run the installer with --tailscale.';
+    btn.disabled = true;
+    tsAuthUrl = '';
+    return;
+  }
+
+  if (s.logged_in) {
+    // Signed in: the QR must disappear entirely, along with any stale link.
+    line.textContent = '✓ Tailscale is running — this frame is signed in to your tailnet.';
+    tsAuthUrl = '';
+    btn.disabled = true;
+    btn.textContent = 'Signed in';
+    return;
+  }
+
+  const needsLogin = s.state === 'NeedsLogin';
+  line.textContent = needsLogin
+    ? (tsAuthUrl ? 'Waiting for your phone to finish the login…' : 'This frame is not signed in to Tailscale yet.')
+    : ('Tailscale state: ' + (s.state || 'unknown') + ' — start the service, then try again.');
+
+  if (tsAuthUrl) {
+    box.hidden = false;
+    img.src = '/api/qr?text=' + encodeURIComponent(tsAuthUrl);
+    wrap.innerHTML = '<br /><a href="' + tsAuthUrl + '" target="_blank" rel="noopener">Open this login link on your phone instead</a>';
+  } else if (needsLogin) {
+    btn.textContent = 'Get login link';
+  }
+}
+
+function refreshTailscale() {
+  api('/api/tailscale/status')
+    .then((s) => renderTailscale(s))
+    .catch(() => { /* server busy or endpoint not yet there — next poll retries */ });
+}
+
+$('tsLoginBtn').addEventListener('click', () => {
+  if (tsAuthUrl) return; // a fresh link is already on screen
+  api('/api/tailscale/login', { method: 'POST' })
+    .then(() => refreshTailscale())
+    .catch((e) => toast('Could not start the Tailscale login: ' + e.message, true));
+});
+
+refreshTailscale();
+setInterval(refreshTailscale, 3000);

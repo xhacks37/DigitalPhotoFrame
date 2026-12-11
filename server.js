@@ -24,7 +24,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const os = require('os');
 const http = require('http');
 // WiFi setup + fallback-hotspot watchdog (NetworkManager/nmcli). See WIFI.md.
@@ -689,6 +689,79 @@ function hotspotScreen() {
 }
 app.get('/api/hotspot', (req, res) => {
   res.json(hotspotScreen());
+});
+
+// -------------------------------------------------------------- tailscale login QR
+// The settings UI shows a scannable QR of the Tailscale login link so a frame can
+// be signed into the tailnet from a phone — no auth key, no typing. `tailscale up`
+// without a key prints "visit https://login.tailscale.com/a/…" and then waits; we
+// run it in the background, capture that URL, and drop it once BackendState is
+// Running (signed in). A stale link dies on logout or key expiry.
+const TS_BIN_CANDIDATES = ['/usr/bin/tailscale', '/usr/sbin/tailscale'];
+const TS_AUTH_RE = /https:\/\/login\.tailscale\.com\/[az]\w+/;
+
+function tailscaleBinary() {
+  for (const p of TS_BIN_CANDIDATES) if (fs.existsSync(p)) return p;
+  try {
+    const w = execFileSync('which', ['tailscale'], { encoding: 'utf8' }).trim();
+    return w && fs.existsSync(w) ? w : null;
+  } catch (e) { return null; }
+}
+
+// Current auth state. BackendState values include Running, NeedsLogin,
+// Stopped and TailscaleDown — only Running counts as signed in.
+function tailscaleState() {
+  const bin = tailscaleBinary();
+  if (!bin) return { available: false };
+  try {
+    const st = JSON.parse(execFileSync(bin, ['status', '--json'], { encoding: 'utf8' }));
+    const backend = String((st && st.BackendState) || '');
+    return { available: true, state: backend, logged_in: backend === 'Running' };
+  } catch (e) {
+    return { available: false, error: e.message };
+  }
+}
+
+let tsLoginProc = null; // one background `tailscale up` at a time
+let tsAuthUrl = '';
+
+function startTailscaleLogin() {
+  if (tsLoginProc) return false; // login already in flight
+  const bin = tailscaleBinary();
+  if (!bin) return false;
+  try {
+    tsAuthUrl = ''; // any previously captured link is stale once we retry
+    tsLoginProc = spawn(bin, ['up'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const grab = (buf) => {
+      const m = String(buf).match(TS_AUTH_RE);
+      if (m && !tsAuthUrl) tsAuthUrl = m[0];
+    };
+    tsLoginProc.stdout.on('data', grab);
+    tsLoginProc.stderr.on('data', grab);
+    tsLoginProc.on('exit', () => { tsLoginProc = null; });
+    tsLoginProc.on('error', () => { tsLoginProc = null; });
+    return true;
+  } catch (e) { tsLoginProc = null; return false; }
+}
+
+app.get('/api/tailscale/status', (req, res) => {
+  const s = tailscaleState();
+  res.json({
+    available: !!s.available,
+    state: s.state || null,
+    error: s.error || null,
+    logged_in: !!(s && s.logged_in),
+    // the link is only meaningful while unauthenticated; it stops being served
+    // once this frame is signed in (or when `tailscale up` finds nothing to say)
+    auth_url: (s && s.logged_in) ? '' : tsAuthUrl,
+  });
+});
+
+app.post('/api/tailscale/login', (req, res) => {
+  const s = tailscaleState();
+  if (!s.available) return res.status(503).json({ error: 'tailscale is not installed on this frame — run the installer with --tailscale first' });
+  if (s.logged_in) return res.json({ ok: true, logged_in: true });
+  res.json({ ok: true, started: startTailscaleLogin() });
 });
 
 app.post('/api/wifi/scan', (req, res) => {
