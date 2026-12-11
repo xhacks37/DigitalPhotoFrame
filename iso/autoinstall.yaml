@@ -1,0 +1,27 @@
+# PhotoFrame factory provisioning autoinstall.
+# Appended to the stock Ubuntu Desktop ISO by iso/build.sh; Subiquity finds
+# autoinstall.yaml at the root of the installation medium (see Canonical:
+# "Providing autoinstall configuration", precedence #4).
+# NOT verified against a real install yet - gate with iso/vmtest.sh.
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  refresh-installer:
+    update: false            # keep the ISO's installer; no channel fetch at boot
+  identity:
+    username: dpf
+    password: ChangeMe       # kiosk default; changed via config UI / first login
+  storage:
+    layout:
+      name: direct           # plain ext4 root - no LVM on a factory disk
+  # No network section: Subiquity defaults to DHCP and can fall back to an
+  # offline install from the live media (the Desktop ISO ships all packages).
+  # First-boot networking is handled by provisioning + the frame's own
+  # fallback hotspot flow (see iso/README.md).
+  # Best-effort hook - if this key is unsupported on 26.04 Desktop it only
+  # produces a warning, and the user-data fallback takes over instead.
+  late-commands:
+    - cp /provision/pf-provision.sh /mnt/usr/local/sbin/pf-provision.sh
+    - chmod 755 /mnt/usr/local/sbin/pf-provision.sh

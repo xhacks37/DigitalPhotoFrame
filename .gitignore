@@ -26,3 +26,6 @@ wifi.json
 
 # Runtime collection manifest (albums.json) — regenerated on the machine, not versioned
 albums.json
+# Provisioning ISO build artifacts
+iso/cache/
+iso/build/
