@@ -12,6 +12,8 @@ autoinstall:
     update: false            # keep the ISO's installer; no channel fetch at boot
   identity:
     username: dpf
+    hostname: photoframe   # required by the 26.04 autoinstall schema;
+                           # overwritten with Frame-XXXXXX on first boot by pf-provision.sh
     # Subiquity requires a crypt(3) hash here, not plaintext - an unhashed
     # value fails autoinstall validation before anything else runs. Generated
     # with: openssl passwd -6 "ChangeMe"
