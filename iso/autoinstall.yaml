@@ -12,7 +12,10 @@ autoinstall:
     update: false            # keep the ISO's installer; no channel fetch at boot
   identity:
     username: dpf
-    password: ChangeMe       # kiosk default; changed via config UI / first login
+    # Subiquity requires a crypt(3) hash here, not plaintext - an unhashed
+    # value fails autoinstall validation before anything else runs. Generated
+    # with: openssl passwd -6 "ChangeMe"
+    password: "$6$5Ge3t4UvetwzYg3F$vFTiMmWUaTsDtKKojPKiIm9vqLeu.5txpWZ3pO7hrxgH/dl0Ohw2BkLQGq/DSbu4MCgvRgIdvjw5st5pQHNts/"
   storage:
     layout:
       name: direct           # plain ext4 root - no LVM on a factory disk
