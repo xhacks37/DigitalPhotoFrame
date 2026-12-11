@@ -26,10 +26,14 @@ cp "$HERE/autoinstall.yaml"        "$STAGE/autoinstall.yaml"
 cp "$HERE/user-data"               "$STAGE/user-data"
 cp "$HERE/payload/pf-provision.sh" "$STAGE/provision/pf-provision.sh"
 
+# `-boot_image any replay` carries the stock El Torito/EFI boot catalog into
+# the new image (without it VirtualBox can't boot); `-add .` from inside the
+# stage dir maps its contents to ISO root.
 cd "$STAGE"
-xorriso -indev "$STOCK" -outdev "$OUT" -add . 2>&1 | tail -3
+xorriso -indev "$STOCK" -outdev "$OUT" -boot_image any replay -add . 2>&1 | tail -3
 cd "$HERE"
 rm -rf "$STAGE"
 ls -lh "$OUT"
+xorriso -indev "$OUT" -ls 2>/dev/null | grep -qiE "boot.catalog" || { echo "FAIL: boot catalog lost"; exit 1; }
 xorriso -indev "$OUT" -ls 2>/dev/null | grep -qiE "autoinstall|user-data|provision" \
-  && echo "OK: provisioning files present in ISO" || { echo "FAIL: files not in ISO"; exit 1; }
+  && echo "OK: boot catalog + provisioning files present" || { echo "FAIL: files not in ISO"; exit 1; }
