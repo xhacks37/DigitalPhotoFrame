@@ -8,7 +8,7 @@ boot from this USB -> autoinstall (no questions) -> hostname Frame-XXXXXX
    -> installer runs automatically once any network is up
       (no WiFi yet? the frame broadcasts its own OPEN fallback hotspot - connect
        a phone/laptop to it, configure WiFi in the Settings UI)
-   -> install-photo-frame.sh --tailscale runs on network-online
+   -> install-photo-frame.sh --beta --tailscale runs on network-online
    -> scan the Tailscale login QR from the Settings UI to join the tailnet
 ```
 
