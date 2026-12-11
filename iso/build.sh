@@ -4,29 +4,32 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CACHE="$HERE/cache"
-STOCK="$CACHE/ubuntu-26.04.1-desktop-amd64.iso"
+STOCK="${1:-$CACHE/ubuntu-26.04.1-desktop-amd64.iso}"
 OUT="$HERE/build/photo-frame-provision-26.04.1-amd64.iso"
-URL="https://releases.ubuntu.com/26.04/ubuntu-26.04.1-desktop-amd64.iso"
 
-if [ ! -f "$STOCK" ]; then
-  echo "downloading stock ISO (~3 GB)..."
-  curl -sL --fail --retry 3 "$URL" -o "$STOCK.part" && mv "$STOCK.part" "$STOCK"
-fi
+if [ ! -f "$STOCK" ]; then echo "stock ISO not found: $STOCK"; exit 1; fi
 sha=$(sha256sum "$STOCK" | cut -d' ' -f1)
 if [ -f "$CACHE/SHA256SUMS.txt" ] && grep -q "$sha" "$CACHE/SHA256SUMS.txt"; then
   echo "sha256 OK ($sha)"
 else
-  echo "WARN: sha256 not verified (put releases.ubuntu.com/26.04/SHA256SUMS in iso/cache/)"
+  echo "WARN: sha256 not verified (expected 601e30fb... for 26.04.1 desktop-amd64)"
 fi
 command -v xorriso >/dev/null || { echo "xorriso required: apt-get install xorriso"; exit 1; }
 
 mkdir -p "$(dirname "$OUT")"; rm -f "$OUT"
-# Append our files to the stock ISO as a second data session (multi-session
-# ISOs keep the original boot catalog, so El Torito/EFI boot survives).
-xorriso -in_dev "$STOCK" -out_dev "$OUT" \
-  -append "autoinstall.yaml=$HERE/autoinstall.yaml" \
-  -append "user-data=$HERE/user-data" \
-  -append "provision/pf-provision.sh=$HERE/payload/pf-provision.sh" \
-  -reporting /dev/null
+# Stage our files, then -add the stage dir from INSIDE it so contents map to ISO
+# root (autoinstall.yaml, user-data at /, provision/pf-provision.sh at /provision/).
+# Multi-session grow keeps the original El Torito/EFI boot catalog intact.
+STAGE="$HERE/build/stage"
+rm -rf "$STAGE"; mkdir -p "$STAGE/provision"
+cp "$HERE/autoinstall.yaml"        "$STAGE/autoinstall.yaml"
+cp "$HERE/user-data"               "$STAGE/user-data"
+cp "$HERE/payload/pf-provision.sh" "$STAGE/provision/pf-provision.sh"
+
+cd "$STAGE"
+xorriso -indev "$STOCK" -outdev "$OUT" -add . 2>&1 | tail -3
+cd "$HERE"
+rm -rf "$STAGE"
 ls -lh "$OUT"
-xorriso -in_dev "$OUT" -list >/dev/null && echo "iso9660 tree OK" || echo "WARN: could not list ISO"
+xorriso -indev "$OUT" -ls 2>/dev/null | grep -qiE "autoinstall|user-data|provision" \
+  && echo "OK: provisioning files present in ISO" || { echo "FAIL: files not in ISO"; exit 1; }
