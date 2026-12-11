@@ -33,20 +33,38 @@ hostnamectl set-hostname "$hn" 2>/dev/null || echo "$hn" >/etc/hostname
 grep -qF "$hn" /etc/hosts || printf '127.0.0.1\tlocalhost %s\n' "$hn" >>/etc/hosts
 echo "hostname=$hn mac=${mac:-none}"
 
-# --- 2. GDM autologin for dpf so the kiosk GUI starts without console login. ---
+# --- 2. GDM autologin for dpf (no password prompt at all) and silence every
+#        welcome banner, so the frame goes straight from power-on to the UI. ---
 if command -v gdm3 >/dev/null 2>&1 || [ -x /usr/sbin/gdm3 ]; then
   u=/var/lib/AccountsService/users/dpf
   mkdir -p "$(dirname "$u")"
   printf '[User]\nXSession=gnome\nSystemAccount=false\n' >"$u"
   chown root:root "$u"; chmod 644 "$u"
   conf=/etc/gdm3/daemon.conf
-  [ -f "$conf" ] && sed -i 's/^#\?Autologin=.*/Autologin=true/' "$conf"
+  if [ -f "$conf" ]; then
+    sed -i 's/^#\?Autologin=.*/Autologin=true/' "$conf"
+    grep -q '^Autologin=' "$conf" || printf '[daemon]\nAutologin=true\n' >>"$conf"
+  fi
 fi
+# No motd / welcome text anywhere (login tty, ssh, session banners):
+#  - pam_motd regenerates a banner on every login -> comment it out
+#  - ssh additionally honours ~/.hushlogin -> create it for root and dpf
+if [ -f /etc/pam.d/common-session ]; then
+  sed -i '/pam_motd/s/^\([^#]\)/#\1/' /etc/pam.d/common-session
+fi
+touch /root/.hushlogin
+[ -d /home/dpf ] && touch /home/dpf/.hushlogin && chown dpf:dpf /home/dpf/.hushlogin 2>/dev/null || true
+# Kill gnome-initial-setup's first-login autostart if this build ships it
+for d in /etc/xdg/autostart/gnome-initial-setup*; do
+  [ -f "$d" ] && sed -i 's/^Exec=.*/\/bin\/false/' "$d"
+done
 
 # --- 3. Install the app once any network is up. The frame broadcasts its own
 #        OPEN fallback hotspot until WiFi is configured, so the owner can reach
 #        the Settings UI from a phone/laptop on first boot; as soon as network
-#        exists this unit clones and runs install-photo-frame.sh --tailscale. ---
+#        exists this unit clones and runs install-photo-frame.sh --beta
+#        --tailscale (--beta keeps local input enabled for testing and adds
+#        Samba; --tailscale installs it and brings Tailscale up every boot). ---
 cat >/etc/systemd/system/photo-frame-first-boot.service <<'UNIT'
 [Unit]
 Description=PhotoFrame first-boot install (runs when network arrives)
@@ -70,11 +88,43 @@ echo "=== install $(date -u '+%F %T UTC') ==="
 touch /var/lib/pf-running
 if [ ! -d /opt/photo-frame ]; then
   curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
-    chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --tailscale && \
+    chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale && \
     touch /var/lib/pf-installed.done
 fi
 RUNSH
 chmod 755 /usr/local/sbin/run-installer.sh
+
+# --- 4. Show the install log live in a console window on first desktop login,
+#        so the frame software installation output is visible on screen as it
+#        runs (once only - later logins see nothing; marker-guarded). Falls back
+#        through available terminal emulators. ---
+cat >/usr/local/sbin/pf-show-install-log.sh <<'SHOWSH'
+#!/bin/bash
+set -u
+LOG=/var/log/pf-first-boot-install.log
+MARKER=/var/lib/pf-console-shown.done
+[ -e "$MARKER" ] && exit 0
+touch "$MARKER"
+sleep 2                                    # let the kiosk/autostart settle first
+if command -v gnome-console >/dev/null 2>&1; then
+  exec gnome-console -- bash -c "echo '== PhotoFrame first-boot install ==' >&2; tail -n +1 -F '$LOG'" || true
+elif command -v gnome-terminal >/dev/null 2>&1; then
+  exec gnome-terminal -- bash -c "tail -n +1 -F '$LOG'; sleep -1"
+elif command -v xterm >/dev/null 2>&1; then
+  exec xterm -title PhotoFrame-install -geometry 90x28 -e "bash -c 'tail -n +1 -F \"$LOG\"'"
+fi
+exit 0
+SHOWSH
+chmod 755 /usr/local/sbin/pf-show-install-log.sh
+cat >/etc/xdg/autostart/pf-show-install-log.desktop <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=PhotoFrame install log
+Exec=/usr/local/sbin/pf-show-install-log.sh
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+DESK
+
 systemctl daemon-reload
 systemctl enable photo-frame-first-boot.service
-echo "provision done - installer runs on network-online (log: /var/log/pf-provision.log)"
+echo "provision done - installer runs on network-online; first login shows its log on screen (log: /var/log/pf-provision.log)"
