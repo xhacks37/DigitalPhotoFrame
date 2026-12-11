@@ -18,10 +18,8 @@ autoinstall:
       name: direct           # plain ext4 root - no LVM on a factory disk
   # No network section: Subiquity defaults to DHCP and can fall back to an
   # offline install from the live media (the Desktop ISO ships all packages).
-  # First-boot networking is handled by provisioning + the frame's own
-  # fallback hotspot flow (see iso/README.md).
-  # Best-effort hook - if this key is unsupported on 26.04 Desktop it only
-  # produces a warning, and the user-data fallback takes over instead.
-  late-commands:
-    - cp /provision/pf-provision.sh /mnt/usr/local/sbin/pf-provision.sh
-    - chmod 755 /mnt/usr/local/sbin/pf-provision.sh
+  # First-boot provisioning + networking are handled entirely by the shipped
+  # /user-data cloud-config fallback, which runs pf-provision.sh at first boot
+  # as long as this USB is still attached. We deliberately do NOT use
+  # late-commands here: it is the key most likely to be rejected by 26.04
+  # Desktop's installer frontend, and user-data covers the same job anyway.
