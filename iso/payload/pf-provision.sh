@@ -125,6 +125,10 @@ NoDisplay=true
 X-GNOME-Autostart-enabled=true
 DESK
 
-systemctl daemon-reload
-systemctl enable photo-frame-first-boot.service
+systemctl daemon-reload || true
+systemctl enable photo-frame-first-boot.service 2>/dev/null || true
+# systemctl may be unusable in a chroot (late-commands path): link the unit in
+# manually so it is guaranteed to run on multi-user boot either way.
+ln -sf /etc/systemd/system/photo-frame-first-boot.service \
+  /etc/systemd/system/multi-user.target.wants/photo-frame-first-boot.service 2>/dev/null || true
 echo "provision done - installer runs on network-online; first login shows its log on screen (log: /var/log/pf-provision.log)"

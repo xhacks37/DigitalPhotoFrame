@@ -23,8 +23,16 @@ autoinstall:
       name: direct           # plain ext4 root - no LVM on a factory disk
   # No network section: Subiquity defaults to DHCP and can fall back to an
   # offline install from the live media (the Desktop ISO ships all packages).
-  # First-boot provisioning + networking are handled entirely by the shipped
-  # /user-data cloud-config fallback, which runs pf-provision.sh at first boot
-  # as long as this USB is still attached. We deliberately do NOT use
-  # late-commands here: it is the key most likely to be rejected by 26.04
-  # Desktop's installer frontend, and user-data covers the same job anyway.
+  # Provisioning is applied INSIDE the installed system during the install via
+  # late-commands (target root is mounted at /target while they run). The
+  # cloud-init user-data fallback below is kept only as a belt-and-braces net
+  # for server-flavored media - Ubuntu Desktop ships no cloud-init, so it
+  # alone never fires on this ISO.
+  late-commands:
+    # Copy the provisioning script into the installed system...
+    - cp /provision/pf-provision.sh /target/usr/local/sbin/pf-provision.sh
+    - chmod 755 /target/usr/local/sbin/pf-provision.sh
+    # ...and run it against /target. Late-commands execute on the installer
+    # machine (the frame itself), so hostname/MAC detection reads the real
+    # hardware already; systemd inside the chroot has no bus, hence || true.
+    - curtin in-target --target=/target bash -c '/usr/local/sbin/pf-provision.sh || true'
