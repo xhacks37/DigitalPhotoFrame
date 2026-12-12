@@ -23,16 +23,104 @@ autoinstall:
       name: direct           # plain ext4 root - no LVM on a factory disk
   # No network section: Subiquity defaults to DHCP and can fall back to an
   # offline install from the live media (the Desktop ISO ships all packages).
-  # Provisioning is applied INSIDE the installed system during the install via
-  # late-commands (target root is mounted at /target while they run). The
-  # cloud-init user-data fallback below is kept only as a belt-and-braces net
-  # for server-flavored media - Ubuntu Desktop ships no cloud-init, so it
-  # alone never fires on this ISO.
+  # Provisioning is DELIVERED as inert files into the installed system during
+  # the install; NOTHING executes on the target, and the frame-software
+  # installer itself only runs at first boot once network arrives.
+  # One POSIX-sh command list entry: every step is guarded (set +e, exit 0) so
+  # a hiccup can never abort the installation. No curtin / no chroot: plain
+  # writes against the mounted target filesystem, which late-commands can see.
   late-commands:
-    # Copy the provisioning script into the installed system...
-    - cp /provision/pf-provision.sh /target/usr/local/sbin/pf-provision.sh
-    - chmod 755 /target/usr/local/sbin/pf-provision.sh
-    # ...and run it against /target. Late-commands execute on the installer
-    # machine (the frame itself), so hostname/MAC detection reads the real
-    # hardware already; systemd inside the chroot has no bus, hence || true.
-    - curtin in-target --target=/target bash -c '/usr/local/sbin/pf-provision.sh || true'
+    - |
+      set +e
+      T=/target
+      # Hostname Frame-XXXXXX from the installer machine's Wi-Fi MAC (the same
+      # hardware; fallback to any non-loopback iface, else ABCDEF).
+      MAC="" WMAC=""
+      for d in /sys/class/net/*; do n=${d##*/}
+        case "$n" in lo|veth*|docker*|virbr*|vmbr*) continue ;; esac
+        m=$(cat "$d/address" 2>/dev/null)
+        case "$n" in wl*|w*) WMAC="${WMAC:-$m}" ;; *) MAC="${MAC:-$m}" ;; esac
+      done
+      MAC="${WMAC:-${MAC:-00:00:00:00:00}}"
+      HEX=$(printf '%s' "${MAC:-}" | cut -d: -f4-6 | tr a-f A-F)
+      [ ${#HEX} -eq 6 ] || HEX=ABCDEF
+      HN="Frame-$HEX"
+      echo "$HN" > "$T/etc/hostname" 2>/dev/null
+      grep -qF "$HN" "$T/etc/hosts" 2>/dev/null || printf '127.0.0.1\tlocalhost %s\n' "$HN" >> "$T/etc/hosts"
+      # GDM autologin for dpf: no password prompt at all
+      mkdir -p "$T/var/lib/AccountsService/users" 2>/dev/null
+      printf '[User]\nXSession=gnome\nSystemAccount=false\n' > "$T/var/lib/AccountsService/users/dpf" 2>/dev/null
+      if [ -f "$T/etc/gdm3/daemon.conf" ]; then
+        sed -i 's/^#\?Autologin=.*/Autologin=true/' "$T/etc/gdm3/daemon.conf"
+        grep -q '^Autologin=' "$T/etc/gdm3/daemon.conf" || printf '[daemon]\nAutologin=true\n' >> "$T/etc/gdm3/daemon.conf"
+      fi
+      # Silence every welcome/banner: pam_motd, ssh motd, gnome-first-setup
+      [ -f "$T/etc/pam.d/common-session" ] && sed -i '/pam_motd/s/^\([^#]\)/#\1/' "$T/etc/pam.d/common-session"
+      touch "$T/root/.hushlogin" 2>/dev/null
+      if [ -d "$T/home/dpf" ]; then touch "$T/home/dpf/.hushlogin"; chown dpf:dpf "$T/home/dpf/.hushlogin" 2>/dev/null; fi
+      for f in "$T"/etc/xdg/autostart/gnome-initial-setup*; do [ -f "$f" ] && sed -i 's/^Exec=.*/\/bin\/false/' "$f"; done
+      # Live install-log console window on first desktop login (once only)
+      mkdir -p "$T/usr/local/sbin" "$T/etc/xdg/autostart" 2>/dev/null
+      cat > "$T/usr/local/sbin/pf-show-install-log.sh" <<'SH'
+      #!/bin/bash
+      set -u
+      LOG=/var/log/pf-first-boot-install.log
+      MARKER=/var/lib/pf-console-shown.done
+      [ -e "$MARKER" ] && exit 0
+      touch "$MARKER"
+      sleep 2
+      if command -v gnome-console >/dev/null 2>&1; then
+        exec gnome-console -- bash -c "tail -n +1 -F '$LOG'" || true
+      elif command -v gnome-terminal >/dev/null 2>&1; then
+        exec gnome-terminal -- bash -c "tail -n +1 -F '$LOG'; sleep -1"
+      elif command -v xterm >/dev/null 2>&1; then
+        exec xterm -geometry 90x28 -e "bash -c 'tail -n +1 -F \"$LOG\"'"
+      fi
+      exit 0
+      SH
+      chmod 755 "$T/usr/local/sbin/pf-show-install-log.sh" 2>/dev/null
+      mkdir -p "$T/etc/xdg/autostart" 2>/dev/null
+      cat > "$T/etc/xdg/autostart/pf-show-install-log.desktop" <<'DESK'
+      [Desktop Entry]
+      Type=Application
+      Name=PhotoFrame install log
+      Exec=/usr/local/sbin/pf-show-install-log.sh
+      NoDisplay=true
+      X-GNOME-Autostart-enabled=true
+      DESK
+      # The frame-software installer: runs at FIRST BOOT, not during install,
+      # as soon as any network is up; clones the repo and installs the app.
+      mkdir -p "$T/usr/local/sbin" "$T/etc/systemd/system/multi-user.target.wants" 2>/dev/null
+      cat > "$T/usr/local/sbin/run-installer.sh" <<'RUNSH'
+      #!/bin/bash
+      set -u
+      exec >>/var/log/pf-first-boot-install.log 2>&1
+      echo "=== install $(date -u '+%F %T UTC') ==="
+      touch /var/lib/pf-running
+      if [ ! -d /opt/photo-frame ]; then
+        curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
+          chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale && \
+            touch /var/lib/pf-installed.done
+      fi
+      RUNSH
+      chmod 755 "$T/usr/local/sbin/run-installer.sh" 2>/dev/null
+      cat > "$T/etc/systemd/system/photo-frame-first-boot.service" <<'UNIT'
+      [Unit]
+      Description=PhotoFrame first-boot install (runs when network arrives)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecCondition=/usr/bin/test ! -e /var/lib/pf-installed.done
+      ExecStart=/usr/local/sbin/run-installer.sh
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+      UNIT
+      ln -sf /etc/systemd/system/photo-frame-first-boot.service \
+        "$T/etc/systemd/system/multi-user.target.wants/photo-frame-first-boot.service" 2>/dev/null
+      # Keep pf-provision.sh on disk as a manual-repair entry point
+      cp /provision/pf-provision.sh "$T/usr/local/sbin/pf-provision.sh" 2>/dev/null || true
+      exit 0
