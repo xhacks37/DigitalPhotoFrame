@@ -1,7 +1,7 @@
 {
   "name": "photo-frame",
   "version": "1.0.0",
-  "description": "Digital photo frame: config web UI + X11 display (Xorg + feh) on Ubuntu 24.04",
+  "description": "Digital photo frame: config web UI + browser (Firefox) kiosk display on Ubuntu 26.04",
   "main": "server.js",
   "private": true,
   "scripts": {
