@@ -25,6 +25,13 @@ rm -rf "$STAGE"; mkdir -p "$STAGE/provision"
 cp "$HERE/autoinstall.yaml"        "$STAGE/autoinstall.yaml"
 cp "$HERE/user-data"               "$STAGE/user-data"
 cp "$HERE/payload/pf-provision.sh" "$STAGE/provision/pf-provision.sh"
+# Force LF line endings into the ISO regardless of the checkout's state:
+# CRLF scripts can't execute on Linux (shebang gets a trailing CR) and CRLF
+# breaks Subiquity's late-commands sh parsing. Guard proves it afterward.
+sed -i 's/\r$//' "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh"
+for f in "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh"; do
+  if grep -q $'\r' "$f"; then echo "FAIL: CR contamination in $f"; exit 1; fi
+done
 
 # `-boot_image any replay` carries the stock El Torito/EFI boot catalog into
 # the new image (without it VirtualBox can't boot); `-add .` from inside the
