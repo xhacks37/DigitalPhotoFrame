@@ -29,3 +29,9 @@ albums.json
 # Provisioning ISO build artifacts
 iso/cache/
 iso/build/
+
+# Windows profile-cache leftovers accidentally dropped in the repo root
+/Microsoft/
+
+# User photos — never commit (the frame's Samba share lives here)
+/photos/
