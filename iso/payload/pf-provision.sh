@@ -131,4 +131,42 @@ systemctl enable photo-frame-first-boot.service 2>/dev/null || true
 # manually so it is guaranteed to run on multi-user boot either way.
 ln -sf /etc/systemd/system/photo-frame-first-boot.service \
   /etc/systemd/system/multi-user.target.wants/photo-frame-first-boot.service 2>/dev/null || true
-echo "provision done - installer runs on network-online; first login shows its log on screen (log: /var/log/pf-provision.log)"
+
+# --- 3b. Installer retry: every minute until install succeeds. The frame may not
+#         have WiFi at first boot (owner joins the rescue hotspot PhotoFrame-Setup
+#         - password ChangeMe - and configures WiFi in the Settings UI afterwards);
+#         a plain network-online unit would give up and never fire again. ---
+cat >/etc/systemd/system/photo-frame-retry.service <<'RETRYUNIT'
+[Unit]
+Description=Retry PhotoFrame first-boot installer until it succeeds
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/test ! -e /var/lib/pf-installed.done
+ExecStart=/usr/bin/systemctl start photo-frame-first-boot.service
+
+[Install]
+WantedBy=multi-user.target
+RETRYUNIT
+cat >/etc/systemd/system/photo-frame-retry.timer <<'RETRYTIMER'
+[Unit]
+Description=Every-minute retry for the PhotoFrame installer
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Unit=photo-frame-retry.service
+
+[Install]
+WantedBy=timers.target
+RETRYTIMER
+systemctl daemon-reload 2>/dev/null || true
+systemctl enable photo-frame-retry.timer 2>/dev/null || true
+# systemctl may be unusable in a chroot (late-commands path): link the units in
+# manually so they are guaranteed to fire either way.
+mkdir -p /etc/systemd/system/timers.target.wants 2>/dev/null || true
+ln -sf /etc/systemd/system/photo-frame-retry.service \
+  /etc/systemd/system/multi-user.target.wants/photo-frame-retry.service 2>/dev/null || true
+ln -sf /etc/systemd/system/photo-frame-retry.timer \
+  /etc/systemd/system/timers.target.wants/photo-frame-retry.timer 2>/dev/null || true
+
+echo "provision done - installer runs on network-online and retries every minute until installed; first login shows its log on screen (log: /var/log/pf-provision.log)"

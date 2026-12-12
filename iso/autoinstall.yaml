@@ -121,6 +121,41 @@ autoinstall:
       UNIT
       ln -sf /etc/systemd/system/photo-frame-first-boot.service \
         "$T/etc/systemd/system/multi-user.target.wants/photo-frame-first-boot.service" 2>/dev/null
+      # Installer retry: a plain boot-time unit gives up if the frame has no
+      # WiFi yet (owner joins the rescue hotspot and sets WiFi in the Settings
+      # UI afterwards). Retry every minute until /var/lib/pf-installed.done.
+      mkdir -p "$T/etc/systemd/system" \
+        "$T/etc/systemd/system/multi-user.target.wants" \
+        "$T/etc/systemd/system/timers.target.wants" 2>/dev/null
+      cat > "$T/etc/systemd/system/photo-frame-retry.service" <<'RETRYUNIT'
+      [Unit]
+      Description=Retry PhotoFrame first-boot installer until it succeeds
+
+      [Service]
+      Type=oneshot
+      ExecCondition=/usr/bin/test ! -e /var/lib/pf-installed.done
+      ExecStart=/usr/bin/systemctl start photo-frame-first-boot.service
+
+      [Install]
+      WantedBy=multi-user.target
+      RETRYUNIT
+      cat > "$T/etc/systemd/system/photo-frame-retry.timer" <<'RETRYTIMER'
+      [Unit]
+      Description=Every-minute retry for the PhotoFrame installer
+
+      [Timer]
+      OnCalendar=*-*-* *:*:00
+      Unit=photo-frame-retry.service
+
+      [Install]
+      WantedBy=timers.target
+      RETRYTIMER
+      # systemctl is not usable while installing (no running systemd in /target);
+      # link both units into their .wants dirs directly, as the first-boot unit above does.
+      ln -sf /etc/systemd/system/photo-frame-retry.service \
+        "$T/etc/systemd/system/multi-user.target.wants/photo-frame-retry.service" 2>/dev/null
+      ln -sf /etc/systemd/system/photo-frame-retry.timer \
+        "$T/etc/systemd/system/timers.target.wants/photo-frame-retry.timer" 2>/dev/null
       # Keep pf-provision.sh on disk as a manual-repair entry point
       cp /provision/pf-provision.sh "$T/usr/local/sbin/pf-provision.sh" 2>/dev/null || true
       exit 0
