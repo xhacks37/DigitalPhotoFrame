@@ -40,11 +40,15 @@ if command -v gdm3 >/dev/null 2>&1 || [ -x /usr/sbin/gdm3 ]; then
   mkdir -p "$(dirname "$u")"
   printf '[User]\nXSession=gnome\nSystemAccount=false\n' >"$u"
   chown root:root "$u"; chmod 644 "$u"
-  conf=/etc/gdm3/daemon.conf
-  if [ -f "$conf" ]; then
-    sed -i 's/^#\?Autologin=.*/Autologin=true/' "$conf"
-    grep -q '^Autologin=' "$conf" || printf '[daemon]\nAutologin=true\n' >>"$conf"
-  fi
+  # Modern GDM (since ~3.32) only reads /etc/gdm3/custom.conf; daemon.conf is
+  # legacy and no longer parsed. Strip all AutomaticLogin* lines first -
+  # duplicate keys make GDM refuse to start.
+  conf=/etc/gdm3/custom.conf
+  mkdir -p /etc/gdm3; [ -f "$conf" ] || : >"$conf"
+  sed -i '/AutomaticLogin/d' "$conf"
+  grep -q '^\[daemon\]' "$conf" || printf '\n[daemon]\n' >>"$conf"
+  sed -i '/^\[daemon\]/a AutomaticLoginEnable=True' "$conf"
+  sed -i '/^\[daemon\]/a AutomaticLogin=dpf' "$conf"
 fi
 # No motd / welcome text anywhere (login tty, ssh, session banners):
 #  - pam_motd regenerates a banner on every login -> comment it out
@@ -54,9 +58,20 @@ if [ -f /etc/pam.d/common-session ]; then
 fi
 touch /root/.hushlogin
 [ -d /home/dpf ] && touch /home/dpf/.hushlogin && chown dpf:dpf /home/dpf/.hushlogin 2>/dev/null || true
-# Kill gnome-initial-setup's first-login autostart if this build ships it
+# Silence the first-login welcome wizard ("Welcome to Ubuntu"). On 22.04+ the
+# real trigger is a systemd USER service (X-GNOME-HiddenUnderSystemd=true
+# overrides the XDG autostart entry), so fixing the .desktop alone does nothing;
+# marker files + masking the service is the proven fix.
+mkdir -p /home/dpf/.config/gnome-initial-setup /etc/skel/.config/gnome-initial-setup 2>/dev/null || true
+echo yes >/home/dpf/.config/gnome-initial-setup-done 2>/dev/null || true
+touch /home/dpf/.config/gnome-initial-setup/upgrade-26.04-done /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done 2>/dev/null || true
+echo yes >/etc/skel/.config/gnome-initial-setup-done 2>/dev/null || true
+if [ -e /usr/lib/systemd/user/gnome-initial-setup-first-login.service ]; then
+  ln -sf /dev/null /etc/systemd/user/gnome-initial-setup-first-login.service 2>/dev/null || true
+fi
+# Harmless extra layer if an XDG autostart entry does ship: neuter its Exec=
 for d in /etc/xdg/autostart/gnome-initial-setup*; do
-  [ -f "$d" ] && sed -i 's/^Exec=.*/\/bin\/false/' "$d"
+  [ -f "$d" ] && sed -i 's|^Exec=.*|/bin/false|' "$d"
 done
 
 # --- 3. Install the app once any network is up. The frame broadcasts its own
@@ -89,7 +104,7 @@ touch /var/lib/pf-running
 if [ ! -d /opt/photo-frame ]; then
   curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
     chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale && \
-    touch /var/lib/pf-installed.done
+      touch /var/lib/pf-installed.done
 fi
 RUNSH
 chmod 755 /usr/local/sbin/run-installer.sh
@@ -111,7 +126,7 @@ if command -v gnome-console >/dev/null 2>&1; then
 elif command -v gnome-terminal >/dev/null 2>&1; then
   exec gnome-terminal -- bash -c "tail -n +1 -F '$LOG'; sleep -1"
 elif command -v xterm >/dev/null 2>&1; then
-  exec xterm -title PhotoFrame-install -geometry 90x28 -e "bash -c 'tail -n +1 -F \"$LOG\"'"
+  exec xterm -title PhotoFrame-install -geometry 90x28 -e "bash -c 'tail -n +1 -F \"\$LOG\"'"
 fi
 exit 0
 SHOWSH

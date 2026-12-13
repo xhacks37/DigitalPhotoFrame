@@ -2,12 +2,22 @@
 # Appended to the stock Ubuntu Desktop ISO by iso/build.sh; Subiquity finds
 # autoinstall.yaml at the root of the installation medium (see Canonical:
 # "Providing autoinstall configuration", precedence #4).
+# build.sh ALSO appends `autoinstall` to every GRUB menu entry's kernel line.
+# That word is Canonical's documented bypass for the "Continue with autoinstall?"
+# safeguard prompt ("Zero-touch deployment with autoinstall"): without it the
+# installer asks before touching any disk, and a missed/declined prompt means a
+# fully manual install - no dpf user, no autologin config, no retry timer.
 # NOT verified against a real install yet - gate with iso/vmtest.sh.
 autoinstall:
   version: 1
   locale: en_US.UTF-8
   keyboard:
     layout: us
+  # Desktop ISOs default to the MINIMAL source (ubuntu-desktop-minimal in
+  # casper/install-sources.yaml, verified on this very ISO); pin the full
+  # desktop or the frame gets a stripped system.
+  source:
+    id: ubuntu-desktop
   refresh-installer:
     update: false            # keep the ISO's installer; no channel fetch at boot
   identity:
@@ -47,18 +57,39 @@ autoinstall:
       HN="Frame-$HEX"
       echo "$HN" > "$T/etc/hostname" 2>/dev/null
       grep -qF "$HN" "$T/etc/hosts" 2>/dev/null || printf '127.0.0.1\tlocalhost %s\n' "$HN" >> "$T/etc/hosts"
-      # GDM autologin for dpf: no password prompt at all
+      # GDM autologin for dpf: no password prompt at all. Modern GDM (since
+      # ~3.32) only reads /etc/gdm3/custom.conf - the legacy daemon.conf is gone,
+      # so the old sed target was a silent no-op. Strip every AutomaticLogin*
+      # line first (commented template or not): duplicate keys make GDM refuse
+      # to start ("key file contains line ... which is not a key-value pair").
       mkdir -p "$T/var/lib/AccountsService/users" 2>/dev/null
       printf '[User]\nXSession=gnome\nSystemAccount=false\n' > "$T/var/lib/AccountsService/users/dpf" 2>/dev/null
-      if [ -f "$T/etc/gdm3/daemon.conf" ]; then
-        sed -i 's/^#\?Autologin=.*/Autologin=true/' "$T/etc/gdm3/daemon.conf"
-        grep -q '^Autologin=' "$T/etc/gdm3/daemon.conf" || printf '[daemon]\nAutologin=true\n' >> "$T/etc/gdm3/daemon.conf"
-      fi
+      mkdir -p "$T/etc/gdm3" 2>/dev/null
+      G="$T/etc/gdm3/custom.conf"; [ -f "$G" ] || : > "$G"
+      sed -i '/AutomaticLogin/d' "$G"
+      grep -q '^\[daemon\]' "$G" || printf '\n[daemon]\n' >> "$G"
+      sed -i '/^\[daemon\]/a AutomaticLoginEnable=True' "$G"
+      sed -i '/^\[daemon\]/a AutomaticLogin=dpf' "$G"
       # Silence every welcome/banner: pam_motd, ssh motd, gnome-first-setup
       [ -f "$T/etc/pam.d/common-session" ] && sed -i '/pam_motd/s/^\([^#]\)/#\1/' "$T/etc/pam.d/common-session"
       touch "$T/root/.hushlogin" 2>/dev/null
       if [ -d "$T/home/dpf" ]; then touch "$T/home/dpf/.hushlogin"; chown dpf:dpf "$T/home/dpf/.hushlogin" 2>/dev/null; fi
-      for f in "$T"/etc/xdg/autostart/gnome-initial-setup*; do [ -f "$f" ] && sed -i 's/^Exec=.*/\/bin\/false/' "$f"; done
+      # Silence the first-login welcome wizard ("Welcome to Ubuntu"). On 22.04+
+      # the real trigger is a systemd USER service whose XDG autostart entry has
+      # X-GNOME-HiddenUnderSystemd=true, so neutering the .desktop Exec= does
+      # nothing; the proven 26.04 fix (jbitc's unattended install) is marker
+      # files plus masking the service outright.
+      mkdir -p "$T/home/dpf/.config/gnome-initial-setup" "$T/etc/skel/.config/gnome-initial-setup" 2>/dev/null
+      echo yes > "$T/home/dpf/.config/gnome-initial-setup-done" 2>/dev/null
+      touch "$T/home/dpf/.config/gnome-initial-setup/upgrade-26.04-done" "$T/etc/skel/.config/gnome-initial-setup/upgrade-26.04-done" 2>/dev/null
+      echo yes > "$T/etc/skel/.config/gnome-initial-setup-done" 2>/dev/null
+      # Belt-and-braces: mask the user service (what `systemctl --user mask`
+      # does), so even a user without markers never sees the wizard.
+      if [ -e "$T/usr/lib/systemd/user/gnome-initial-setup-first-login.service" ]; then
+        ln -sf /dev/null "$T/etc/systemd/user/gnome-initial-setup-first-login.service" 2>/dev/null
+      fi
+      # Harmless extra layer where an XDG autostart entry does ship:
+      for f in "$T"/etc/xdg/autostart/gnome-initial-setup*; do [ -f "$f" ] && sed -i 's|^Exec=.*|/bin/false|' "$f"; done
       # Live install-log console window on first desktop login (once only)
       mkdir -p "$T/usr/local/sbin" "$T/etc/xdg/autostart" 2>/dev/null
       cat > "$T/usr/local/sbin/pf-show-install-log.sh" <<'SH'
@@ -74,7 +105,7 @@ autoinstall:
       elif command -v gnome-terminal >/dev/null 2>&1; then
         exec gnome-terminal -- bash -c "tail -n +1 -F '$LOG'; sleep -1"
       elif command -v xterm >/dev/null 2>&1; then
-        exec xterm -geometry 90x28 -e "bash -c 'tail -n +1 -F \"$LOG\"'"
+        exec xterm -geometry 90x28 -e "bash -c 'tail -n +1 -F \"\$LOG\"'"
       fi
       exit 0
       SH
