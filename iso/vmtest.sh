@@ -28,9 +28,11 @@ scan_log() {
 
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
   rm -f "$LOG"
-  # A full unattended install takes ~15+ min; Ctrl-C any time, the scan still runs.
-  timeout 1800 qemu-system-x86_64 -cdrom "$ISO" -boot d -m 4096 -cpu host \
-    -nographic -serial "file:$LOG" -display none -no-acpi || true
+  # QEMU 10.x dropped -no-acpi; -cpu host needs KVM, so degrade gracefully.
+  CPUOPT=(-cpu host)
+  [ -e /dev/kvm ] || CPUOPT=()
+  timeout 1800 qemu-system-x86_64 -cdrom "$ISO" -boot d -m 4096 "${CPUOPT[@]}" \
+    -nographic -serial "file:$LOG" -display none || true
   scan_log; exit 0
 fi
 
