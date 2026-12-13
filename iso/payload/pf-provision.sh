@@ -95,16 +95,52 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
+cp /provision/pf-provision.sh /usr/local/sbin/pf-provision.sh 2>/dev/null || true
+# Bundle the app source on disk so first-boot install works offline
+mkdir -p /opt/pf-src
+cp /provision/digitalphotoframe-src.zip /opt/pf-src/ 2>/dev/null || true
+
 cat >/usr/local/sbin/run-installer.sh <<'RUNSH'
 #!/bin/bash
 set -u
 exec >>/var/log/pf-first-boot-install.log 2>&1
-echo "=== install $(date -u '+%F %T UTC') ==="
+echo "=== install attempt $(date -u '+%F %T UTC') ==="
 touch /var/lib/pf-running
-if [ ! -d /opt/photo-frame ]; then
-  curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
-    chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale && \
-      touch /var/lib/pf-installed.done
+[ -d /opt/photo-frame ] && exit 0
+
+SRC_ZIP=/opt/pf-src/digitalphotoframe-src.zip
+WORK=/var/lib/pf-src-work
+rm -rf "$WORK"; mkdir -p "$WORK"
+
+if [ -f "$SRC_ZIP" ]; then
+  echo "--- unpacking bundled source ---"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qqo "$SRC_ZIP" -d "$WORK" || echo "WARN: unzip failed, trying python3"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c "import zipfile; zipfile.ZipFile('$SRC_ZIP').extractall('$WORK')" || echo "WARN: python extract failed"
+  else
+    echo "ERROR: neither unzip nor python3 available to unpack the bundle"
+  fi
+  # Make the extracted tree a git repo so install-photo-frame.sh can clone it offline
+  if [ -f "$WORK/package.json" ] && [ ! -d "$WORK/.git" ]; then
+    git init -q "$WORK" && git -C "$WORK" add -A && \
+      git -C "$WORK" commit -qm "factory bundle" && git -C "$WORK" branch -M main || true
+  fi
+  if [ -f "$WORK/install-photo-frame.sh" ]; then
+    echo "--- running bundled installer (offline source) ---"
+    REPO_URL="file://$WORK" REPO_REF=main bash "$WORK/install-photo-frame.sh" --beta --tailscale \
+      && touch /var/lib/pf-installed.done || echo "ERROR: bundled install failed - retry timer will keep trying"
+  else
+    echo "ERROR: bundle unpacked but install-photo-frame.sh missing inside"
+  fi
+else
+  echo "--- bundled source missing; falling back to GitHub ---"
+  if curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
+     chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale; then
+    touch /var/lib/pf-installed.done
+  else
+    echo "ERROR: GitHub install failed too"
+  fi
 fi
 RUNSH
 chmod 755 /usr/local/sbin/run-installer.sh
