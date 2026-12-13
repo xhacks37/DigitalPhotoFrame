@@ -25,10 +25,6 @@ rm -rf "$STAGE"; mkdir -p "$STAGE/provision" "$STAGE/boot/grub"
 cp "$HERE/autoinstall.yaml"        "$STAGE/autoinstall.yaml"
 cp "$HERE/user-data"               "$STAGE/user-data"
 cp "$HERE/payload/pf-provision.sh" "$STAGE/provision/pf-provision.sh"
-# App source bundle: staged verbatim (binary - never sed it) so first-boot can
-# install the app OFFLINE from the ISO itself, with GitHub only as fallback.
-[ -f "$HERE/payload/digitalphotoframe-src.zip" ] || { echo "FAIL: payload/digitalphotoframe-src.zip missing (git archive HEAD --format=zip -o iso/payload/digitalphotoframe-src.zip)"; exit 1; }
-cp "$HERE/payload/digitalphotoframe-src.zip" "$STAGE/provision/digitalphotoframe-src.zip"
 # Force LF line endings into the ISO regardless of the checkout's state:
 # CRLF scripts can't execute on Linux (shebang gets a trailing CR) and CRLF
 # breaks Subiquity's late-commands sh parsing. Guard proves it afterward.
