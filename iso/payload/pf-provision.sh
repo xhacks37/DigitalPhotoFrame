@@ -93,14 +93,13 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
-# Bundle the app source onto the target so first-boot install works offline.
-# The provisioning medium is mounted at /cdrom on a booted system (never at a
-# bare /provision path); probe for it - the copies only matter while media is attached.
+# Keep a copy of this script on the installed system as a manual repair entry
+# point. The provisioning medium is mounted at /cdrom on a booted system (never
+# at a bare /provision path); probe for it - the copy only matters while media
+# is attached.
 MEDIA=""
 for d in /cdrom /run/media/*/* /media/*; do [ -d "$d/provision" ] && MEDIA="$d" && break; done
 cp "$MEDIA/provision/pf-provision.sh" /usr/local/sbin/pf-provision.sh 2>/dev/null || true
-mkdir -p /opt/pf-src
-[ -n "$MEDIA" ] && cp "$MEDIA/provision/digitalphotoframe-src.zip" /opt/pf-src/ 2>/dev/null || true
 
 cat >/usr/local/sbin/run-installer.sh <<'RUNSH'
 #!/bin/bash
@@ -119,40 +118,21 @@ fi
 ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
 [ -d /opt/photo-frame ] && exit 0
 
-SRC_ZIP=/opt/pf-src/digitalphotoframe-src.zip
-WORK=/var/lib/pf-src-work
-rm -rf "$WORK"; mkdir -p "$WORK"
-
-if [ -f "$SRC_ZIP" ]; then
-  echo "--- unpacking bundled source ---"
-  if command -v unzip >/dev/null 2>&1; then
-    unzip -qqo "$SRC_ZIP" -d "$WORK" || echo "WARN: unzip failed, trying python3"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c "import zipfile; zipfile.ZipFile('$SRC_ZIP').extractall('$WORK')" || echo "WARN: python extract failed"
-  else
-    echo "ERROR: neither unzip nor python3 available to unpack the bundle"
-  fi
-  # Make the extracted tree a git repo so install-photo-frame.sh can clone it offline
-  if [ -f "$WORK/package.json" ] && [ ! -d "$WORK/.git" ]; then
-    git init -q "$WORK" && git -C "$WORK" add -A && \
-      git -C "$WORK" commit -qm "factory bundle" && git -C "$WORK" branch -M main || true
-  fi
-  if [ -f "$WORK/install-photo-frame.sh" ]; then
-    echo "--- running bundled installer (offline source) ---"
-    REPO_URL="file://$WORK" REPO_REF=main bash "$WORK/install-photo-frame.sh" --beta --tailscale \
-      && touch /var/lib/pf-installed.done || echo "ERROR: bundled install failed - retry timer will keep trying"
-  else
-    echo "ERROR: bundle unpacked but install-photo-frame.sh missing inside"
-  fi
+# Install the app straight from GitHub - the offline source-ZIP path was removed
+# for now. install-photo-frame.sh clones the repo itself (REPO_URL default), so
+# fetching and running it is all that is needed.
+# Exit NON-ZERO when an attempt fails: a oneshot unit that exits 0 stays
+# ACTIVE, and `systemctl start` on an active unit is a no-op - the retry timer
+# would then never re-run. Failed units DO get re-started by start.
+STATUS=0
+if curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
+  chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale; then
+  touch /var/lib/pf-installed.done
 else
-  echo "--- bundled source missing; falling back to GitHub ---"
-  if curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
-     chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale; then
-    touch /var/lib/pf-installed.done
-  else
-    echo "ERROR: GitHub install failed too"
-  fi
+  STATUS=1
+  echo "ERROR: GitHub install failed - retry timer will keep trying"
 fi
+exit $STATUS
 RUNSH
 chmod 755 /usr/local/sbin/run-installer.sh
 
@@ -231,4 +211,4 @@ ln -sf /etc/systemd/system/photo-frame-retry.service \
 ln -sf /etc/systemd/system/photo-frame-retry.timer \
   /etc/systemd/system/timers.target.wants/photo-frame-retry.timer 2>/dev/null || true
 
-echo "provision done - installer runs on network-online and retries every minute until installed; first login shows its log on screen (log: /var/log/pf-provision.log)"
+echo "provision done - installer runs at boot and retries every minute until installed; first login shows its log on screen (log: /var/log/pf-provision.log)"
