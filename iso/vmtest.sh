@@ -28,11 +28,14 @@ scan_log() {
 
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
   rm -f "$LOG"
-  # QEMU 10.x dropped -no-acpi; -cpu host needs KVM, so degrade gracefully.
-  # Existence of /dev/kvm is NOT enough - the current user must be able to OPEN it
-  # (typically via the kvm group). Check writability, not just presence.
-  CPUOPT=(-cpu host)
-  [ -w /dev/kvm ] || CPUOPT=()
+  # QEMU 10.x dropped -no-acpi. On this WSL build, -cpu host ALSO needs an
+  # explicit -accel kvm (auto-detection silently fails and errors out); if KVM
+  # is unusable at all, fall back to software emulation (slow but bootable).
+  if [ -w /dev/kvm ]; then
+    CPUOPT=(-accel kvm -cpu host)
+  else
+    CPUOPT=(-cpu qemu64)
+  fi
   timeout 1800 qemu-system-x86_64 -cdrom "$ISO" -boot d -m 4096 "${CPUOPT[@]}" \
     -nographic -serial "file:$LOG" -display none || true
   scan_log; exit 0
