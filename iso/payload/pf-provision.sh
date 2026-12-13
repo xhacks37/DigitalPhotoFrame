@@ -108,6 +108,14 @@ set -u
 exec >>/var/log/pf-first-boot-install.log 2>&1
 echo "=== install attempt $(date -u '+%F %T UTC') ==="
 touch /var/lib/pf-running
+# Ensure dpf has a usable home directory: late-commands wrote into it during
+# install; if user creation hadn't finished by then (or the dir was left
+# root-owned), login/profile breaks. Self-heal at boot.
+if id -u dpf >/dev/null 2>&1; then
+  [ -d /home/dpf ] || mkdir -p /home/dpf
+  chown -R dpf:dpf /home/dpf 2>/dev/null || true
+  chmod 755 /home/dpf 2>/dev/null || true
+fi
 ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
 [ -d /opt/photo-frame ] && exit 0
 

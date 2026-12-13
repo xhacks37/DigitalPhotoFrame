@@ -142,6 +142,14 @@ autoinstall:
       exec >>/var/log/pf-first-boot-install.log 2>&1
       echo "=== install attempt $(date -u '+%F %T UTC') ==="
       touch /var/lib/pf-running
+      # Ensure dpf has a usable home directory. Late-commands wrote into
+      # $T/home/dpf during install; if user creation hadn't finished by then (or
+      # the dir was left root-owned), login/profile breaks. Self-heal at boot.
+      if id -u dpf >/dev/null 2>&1; then
+        [ -d /home/dpf ] || mkdir -p /home/dpf
+        chown -R dpf:dpf /home/dpf 2>/dev/null || true
+        chmod 755 /home/dpf 2>/dev/null || true
+      fi
       ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
       [ -d /opt/photo-frame ] && exit 0
       SRC_ZIP=/opt/pf-src/digitalphotoframe-src.zip
@@ -230,5 +238,7 @@ autoinstall:
       ln -sf /etc/systemd/system/photo-frame-retry.timer \
         "$T/etc/systemd/system/timers.target.wants/photo-frame-retry.timer" 2>/dev/null
       # Keep pf-provision.sh on disk as a manual-repair entry point
+      # Normalize ownership of everything written under $T/home during install
+      chown -R dpf:dpf "$T/home/dpf" 2>/dev/null || true
       cp "$MEDIA/provision/pf-provision.sh" "$T/usr/local/sbin/pf-provision.sh" 2>/dev/null || true
       exit 0
