@@ -82,9 +82,7 @@ done
 #        Samba; --tailscale installs it and brings Tailscale up every boot). ---
 cat >/etc/systemd/system/photo-frame-first-boot.service <<'UNIT'
 [Unit]
-Description=PhotoFrame first-boot install (runs when network arrives)
-After=network-online.target
-Wants=network-online.target
+Description=PhotoFrame first-boot install (runs at boot, retries every minute until installed)
 
 [Service]
 Type=oneshot
@@ -95,10 +93,14 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
-cp /provision/pf-provision.sh /usr/local/sbin/pf-provision.sh 2>/dev/null || true
-# Bundle the app source on disk so first-boot install works offline
+# Bundle the app source onto the target so first-boot install works offline.
+# The provisioning medium is mounted at /cdrom on a booted system (never at a
+# bare /provision path); probe for it - the copies only matter while media is attached.
+MEDIA=""
+for d in /cdrom /run/media/*/* /media/*; do [ -d "$d/provision" ] && MEDIA="$d" && break; done
+cp "$MEDIA/provision/pf-provision.sh" /usr/local/sbin/pf-provision.sh 2>/dev/null || true
 mkdir -p /opt/pf-src
-cp /provision/digitalphotoframe-src.zip /opt/pf-src/ 2>/dev/null || true
+[ -n "$MEDIA" ] && cp "$MEDIA/provision/digitalphotoframe-src.zip" /opt/pf-src/ 2>/dev/null || true
 
 cat >/usr/local/sbin/run-installer.sh <<'RUNSH'
 #!/bin/bash
@@ -106,6 +108,7 @@ set -u
 exec >>/var/log/pf-first-boot-install.log 2>&1
 echo "=== install attempt $(date -u '+%F %T UTC') ==="
 touch /var/lib/pf-running
+ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
 [ -d /opt/photo-frame ] && exit 0
 
 SRC_ZIP=/opt/pf-src/digitalphotoframe-src.zip

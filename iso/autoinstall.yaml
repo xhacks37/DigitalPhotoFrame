@@ -127,13 +127,22 @@ autoinstall:
       # window tails from first desktop login (see pf-show-install-log below).
       mkdir -p "$T/usr/local/sbin" "$T/etc/systemd/system/multi-user.target.wants" \
         "$T/opt/pf-src" 2>/dev/null
-      cp /provision/digitalphotoframe-src.zip "$T/opt/pf-src/" 2>/dev/null || true
+      # The install medium is mounted at /cdrom during late-commands (Subiquity
+      # mounts it there - NOT at a bare /provision path). Probe for it; fall
+      # back to /cdrom. Both provision copies below use $MEDIA.
+      MEDIA=""
+      for d in /cdrom /run/media/*/* /media/*; do
+        [ -d "$d/provision" ] && MEDIA="$d" && break
+      done
+      [ -n "$MEDIA" ] || MEDIA=/cdrom
+      cp "$MEDIA/provision/digitalphotoframe-src.zip" "$T/opt/pf-src/" 2>/dev/null || true
       cat > "$T/usr/local/sbin/run-installer.sh" <<'RUNSH'
       #!/bin/bash
       set -u
       exec >>/var/log/pf-first-boot-install.log 2>&1
       echo "=== install attempt $(date -u '+%F %T UTC') ==="
       touch /var/lib/pf-running
+      ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
       [ -d /opt/photo-frame ] && exit 0
       SRC_ZIP=/opt/pf-src/digitalphotoframe-src.zip
       WORK=/var/lib/pf-src-work
@@ -172,9 +181,7 @@ autoinstall:
       chmod 755 "$T/usr/local/sbin/run-installer.sh" 2>/dev/null
       cat > "$T/etc/systemd/system/photo-frame-first-boot.service" <<'UNIT'
       [Unit]
-      Description=PhotoFrame first-boot install (runs when network arrives)
-      After=network-online.target
-      Wants=network-online.target
+      Description=PhotoFrame first-boot install (runs at boot, retries every minute until installed)
 
       [Service]
       Type=oneshot
@@ -223,5 +230,5 @@ autoinstall:
       ln -sf /etc/systemd/system/photo-frame-retry.timer \
         "$T/etc/systemd/system/timers.target.wants/photo-frame-retry.timer" 2>/dev/null
       # Keep pf-provision.sh on disk as a manual-repair entry point
-      cp /provision/pf-provision.sh "$T/usr/local/sbin/pf-provision.sh" 2>/dev/null || true
+      cp "$MEDIA/provision/pf-provision.sh" "$T/usr/local/sbin/pf-provision.sh" 2>/dev/null || true
       exit 0
