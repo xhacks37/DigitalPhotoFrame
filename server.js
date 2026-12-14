@@ -553,6 +553,7 @@ app.post('/api/settings', (req, res) => {
 // invoked directly. Spawned detached and unref'd: systemd terminates us during
 // shutdown, so the response is sent first and nothing waits on the child.
 app.post('/api/system', (req, res) => {
+  console.log('[system] POST /api/system reached server:', JSON.stringify(req.body || {}));
   const action = String((req.body || {}).action || '').toLowerCase();
   if (!['poweroff', 'reboot'].includes(action)) {
     return res.status(400).json({ error: 'Unknown action' });
