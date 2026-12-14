@@ -737,6 +737,9 @@ function hotspotScreen() {
       raw,
       reqAgeMs: lastExternalRequest > 0 ? Date.now() - lastExternalRequest : -1,
       joinAgeMs: hsJoinAt > 0 ? Date.now() - hsJoinAt : -1,
+      // Which detector ran and why it failed: iface queried, iw result,
+      // neighbour lines seen. Diagnoses "never switches" frames from one curl.
+      probe: wifi.apDiag ? wifi.apDiag() : null,
     },
   };
 }

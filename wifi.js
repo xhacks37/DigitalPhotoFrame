@@ -537,8 +537,17 @@ function apIface() {
   return getIface();
 }
 
+// Last probe made by apClientCount(): the interface it queried, why iw failed
+// (or never ran), and how many neighbour lines came back. /api/hotspot exposes
+// this through diag.probe so a misbehaving frame can be diagnosed from one curl.
+let apProbe = { iface: null, iw: -2, iwErr: null, neigh: -1, neighLines: 0 };
+
+function apDiag() { return Object.assign({}, apProbe); }
+
 function apClientCount() {
   const iface = apIface();
+  // iw codes: -2 not attempted (no iface), 0 ok, -3 spawn error, otherwise exit status.
+  apProbe = { iface: iface || null, iw: -2, iwErr: null, neigh: -1, neighLines: 0 };
   if (!iface) return -1;
   // Authoritative: iw lists associated stations immediately and drops them on
   // disassociation. The server usually runs as a root systemd service; prefix
@@ -548,9 +557,13 @@ function apClientCount() {
     argv = ['sudo', '-n'].concat(argv);
   }
   const res = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  apProbe.iwErr = res && res.error ? String(res.error.code || (res.error.message || '').slice(0, 30)) : null;
   if (res && !res.error && typeof res.status === 'number' && res.status === 0) {
-    return (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+    apProbe.iw = 0;
+    const n = (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+    return n;
   }
+  apProbe.iw = res ? (typeof res.status === 'number' ? res.status : -3) : -3;
   // Fallback when iw is missing or broken: the kernel neighbour table on the
   // AP subnet. Entries appear once a client associates and takes a DHCP lease;
   // FAILED entries are skipped (a STALE entry can linger briefly after a
@@ -558,12 +571,15 @@ function apClientCount() {
   // bad `iw` call pins clients to -1 forever and the display never swaps off
   // the join QR.
   const neigh = spawnSync('ip', ['neigh', 'show', 'dev', iface], { encoding: 'utf8' });
-  if (!neigh || neigh.error || typeof neigh.status !== 'number' || neigh.status !== 0) return -1;
+  apProbe.neigh = neigh && !neigh.error && typeof neigh.status === 'number' ? neigh.status : (neigh && neigh.error ? -3 : -1);
+  const stdout = (neigh && neigh.stdout) || '';
+  const lines = stdout.split('\n').filter((l) => l.trim());
+  apProbe.neighLines = lines.length;
   const cfg = readWifi();
   const prefix = String(cfg.ip || '').replace(/\.\d+$/, ''); // e.g. "192.168.42"
   if (!prefix) return -1;
   let n = 0;
-  for (const line of (neigh.stdout || '').split('\n')) {
+  for (const line of lines) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 3 || !fields[0].startsWith(prefix + '.')) continue;
     // Only live-confirmed entries count. A disconnected phone leaves a STALE
@@ -580,6 +596,7 @@ function apClientCount() {
 module.exports = {
   status: statusSnapshot,
   apClientCount,
+  apDiag,
   apIface,
   scan,
   connectWifi,
