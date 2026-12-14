@@ -80,19 +80,45 @@ done
 #        exists this unit clones and runs install-photo-frame.sh --beta
 #        --tailscale (--beta keeps local input enabled for testing and adds
 #        Samba; --tailscale installs it and brings Tailscale up every boot). ---
-cat >/etc/systemd/system/photo-frame-first-boot.service <<'UNIT'
+cat >/usr/local/sbin/photo-frame-auto-install.sh <<'AUTOSH'
+#!/bin/bash
+# Photo Frame auto-install wrapper: loops run-installer.sh until success.
+set -u
+LOG=/var/log/pf-first-boot-install.log
+exec >>"$LOG" 2>&1
+echo "=== auto-install service started $(date -u '+%F %T UTC') ==="
+if [ -e /var/lib/pf-installed.done ]; then
+  echo "already installed - nothing to do"
+  exit 0
+fi
+TRIE=0
+while :; do
+  TRIE=$((TRIE+1))
+  if /usr/local/sbin/run-installer.sh && [ -e /var/lib/pf-installed.done ]; then
+    echo "install succeeded on attempt $TRIE"
+    break
+  fi
+  # Fast retries at first (fresh boot, network still settling), then a calm
+  # once-a-minute pace. Never give up - the frame just needs Wi-Fi eventually.
+  [ "$TRIE" -le 10 ] && sleep 15 || sleep 60
+done
+exit 0
+AUTOSH
+chmod 755 /usr/local/sbin/photo-frame-auto-install.sh
+
+cat >/etc/systemd/system/photo-frame-install.service <<'INSTALLUNIT'
 [Unit]
-Description=PhotoFrame first-boot install (runs at boot, retries every minute until installed)
+Description=Photo Frame auto-install (runs the installer until success)
 
 [Service]
-Type=oneshot
-ExecCondition=/usr/bin/test ! -e /var/lib/pf-installed.done
-ExecStart=/usr/local/sbin/run-installer.sh
-RemainAfterExit=yes
+Type=simple
+ExecStart=/usr/local/sbin/photo-frame-auto-install.sh
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
-UNIT
+INSTALLUNIT
 # Keep a copy of this script on the installed system as a manual repair entry
 # point. The provisioning medium is mounted at /cdrom on a booted system (never
 # at a bare /provision path); probe for it - the copy only matters while media
@@ -128,18 +154,21 @@ net_ok(){
   fi
   return 1
 }
-net_ok && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
-[ -d /opt/photo-frame ] && exit 0
+net_ok && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - auto-install keeps retrying)"
+# Success is the marker, not the directory: an interrupted first attempt can
+# leave /opt/photo-frame half-built; install-photo-frame.sh re-runs are
+# idempotent and preserve existing data, so retry freely until it completes.
+[ -e /var/lib/pf-installed.done ] && exit 0
 
 # Install the app straight from GitHub - the offline source-ZIP path was removed
 # for now. install-photo-frame.sh clones the repo itself (REPO_URL default), so
 # fetching and running it is all that is needed.
 # Fetch via ANY available downloader: curl -> wget -> python3 urllib. A field
-# test on a real 26.04 frame found NO curl installed - every retry died at
-# "curl: command not found" - so never hard-depend on one fetch tool.
-# Exit NON-ZERO when an attempt fails: a oneshot unit that exits 0 stays
-# ACTIVE, and `systemctl start` on an active unit is a no-op - the retry timer
-# would then never re-run. Failed units DO get re-started by start.
+# test on a real 26.04 frame found NO curl installed - every attempt died at
+# "curl: command not found" (the desktop seed ships neither curl nor git!) -
+# so never hard-depend on one fetch tool.
+# Exit NON-ZERO when an attempt fails: photo-frame-install.service runs this
+# script in a loop and only stops retrying once it exits 0.
 STATUS=0
 URL=https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh
 OUT=/tmp/pf-install.sh
@@ -154,7 +183,7 @@ if fetch && [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta --tailscale; 
   touch /var/lib/pf-installed.done
 else
   STATUS=1
-  echo "ERROR: GitHub install failed - retry timer will keep trying"
+  echo "ERROR: GitHub install failed - auto-install keeps retrying"
 fi
 exit $STATUS
 RUNSH
@@ -192,47 +221,10 @@ X-GNOME-Autostart-enabled=true
 DESK
 
 systemctl daemon-reload || true
-systemctl enable photo-frame-first-boot.service 2>/dev/null || true
+systemctl enable photo-frame-install.service 2>/dev/null || true
 # systemctl may be unusable in a chroot (late-commands path): link the unit in
 # manually so it is guaranteed to run on multi-user boot either way.
-ln -sf /etc/systemd/system/photo-frame-first-boot.service \
-  /etc/systemd/system/multi-user.target.wants/photo-frame-first-boot.service 2>/dev/null || true
+ln -sf /etc/systemd/system/photo-frame-install.service \
+  /etc/systemd/system/multi-user.target.wants/photo-frame-install.service 2>/dev/null || true
 
-# --- 3b. Installer retry: every minute until install succeeds. The frame may not
-#         have WiFi at first boot (owner joins the rescue hotspot PhotoFrame-Setup
-#         - password ChangeMe - and configures WiFi in the Settings UI afterwards);
-#         a plain network-online unit would give up and never fire again. ---
-cat >/etc/systemd/system/photo-frame-retry.service <<'RETRYUNIT'
-[Unit]
-Description=Retry PhotoFrame first-boot installer until it succeeds
-
-[Service]
-Type=oneshot
-ExecCondition=/usr/bin/test ! -e /var/lib/pf-installed.done
-ExecStart=/usr/bin/systemctl start photo-frame-first-boot.service
-
-[Install]
-WantedBy=multi-user.target
-RETRYUNIT
-cat >/etc/systemd/system/photo-frame-retry.timer <<'RETRYTIMER'
-[Unit]
-Description=Every-minute retry for the PhotoFrame installer
-
-[Timer]
-OnCalendar=*-*-* *:*:00
-Unit=photo-frame-retry.service
-
-[Install]
-WantedBy=timers.target
-RETRYTIMER
-systemctl daemon-reload 2>/dev/null || true
-systemctl enable photo-frame-retry.timer 2>/dev/null || true
-# systemctl may be unusable in a chroot (late-commands path): link the units in
-# manually so they are guaranteed to fire either way.
-mkdir -p /etc/systemd/system/timers.target.wants 2>/dev/null || true
-ln -sf /etc/systemd/system/photo-frame-retry.service \
-  /etc/systemd/system/multi-user.target.wants/photo-frame-retry.service 2>/dev/null || true
-ln -sf /etc/systemd/system/photo-frame-retry.timer \
-  /etc/systemd/system/timers.target.wants/photo-frame-retry.timer 2>/dev/null || true
-
-echo "provision done - installer runs at boot and retries every minute until installed; first login shows its log on screen (log: /var/log/pf-provision.log)"
+echo "provision done - installer auto-runs at boot and keeps retrying until installed; first login shows its log on screen (log: /var/log/pf-provision.log)"
