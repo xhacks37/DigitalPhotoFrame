@@ -57,7 +57,8 @@ app.use(express.static(path.join(APP_DIR, 'public')));
 // (the kiosk display polls over 127.0.0.1).
 let lastExternalRequest = 0;
 app.use((req, res, next) => {
-  const ip = req.socket.remoteAddress || '';
+  let ip = req.socket.remoteAddress || '';
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7); // IPv4-mapped loopback
   if (ip && !/^(127\.|::1|fe80::)/.test(ip)) lastExternalRequest = Date.now();
   next();
 });
@@ -694,10 +695,12 @@ function hotspotScreen() {
   const active = !!(s.available && s.mode === 'ap' && s.apRunning);
   let clients = active ? wifi.apClientCount() : 0; // -1 when iw is unavailable
   if (clients < 0) clients = 0;
-  if (active && clients === 0 && lastExternalRequest && Date.now() - lastExternalRequest < 30 * 60 * 1000) {
+  if (active && clients === 0 && lastExternalRequest && Date.now() - lastExternalRequest < 2 * 60 * 1000) {
     // Association detection missed it, but a non-loopback request landed —
-    // someone off this box is talking to the frame. Treat them as connected
-    // while the AP is up so the display swaps off the join QR.
+    // someone off this box is talking to the frame. Short window (2 min): the
+    // panel polls every 3s while open, so an active phone keeps this fresh and
+    // a disconnected one reverts to the join QR in ~2 minutes instead of being
+    // treated as connected for half an hour.
     clients = 1;
   }
   return {
