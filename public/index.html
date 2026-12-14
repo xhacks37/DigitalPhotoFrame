@@ -133,10 +133,19 @@
   <!-- Forced password-update modal: shown while a secret is still on its install default -->
   <div id="secOverlay" class="usb-overlay hidden">
     <div class="usb-modal" role="dialog" aria-modal="true" aria-labelledby="secTitle">
-      <h2 id="secTitle">&#128274; Replace default password</h2>
-      <p>The photos share password is still on the installer's default, so
-         anyone who can see this network could guess it. Set a real one now —
-         this panel stays behind this dialog until you have.</p>
+      <h2 id="secTitle">&#128274; Replace default passwords</h2>
+      <p>Some secrets are still on the installer's default, so anyone who can
+         see this network could guess them. Set real ones now &mdash; these panels
+         stay behind this dialog until you have.</p>
+      <div id="secAccountWrap">
+        <p><strong>Linux account password</strong> &mdash; the login for this frame:</p>
+        <div class="field">
+          <label for="secAccPass">New account password (8&ndash;63 characters)</label>
+          <input id="secAccPass" type="password" autocomplete="off" />
+        </div>
+        <button type="button" class="btn" id="secAccSetBtn">Set account password</button>
+        <span id="secAccMsg" class="settings-status"></span>
+      </div>
       <div id="secSmbWrap">
         <p><strong>Samba share password</strong> &mdash; used when mounting the photos share:</p>
         <div class="field">

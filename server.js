@@ -823,6 +823,62 @@ app.post('/api/smb/password', (req, res) => {
   res.json({ ok: true });
 });
 
+// -------------------------------------------------------------- account password (dpf)
+// The frame's Linux login starts life on the installer default ("ChangeMe", baked
+// into autoinstall user-data); a blocking modal forces a real one. Changing it
+// also re-syncs the Samba share password when a share is installed, so both
+// secrets stay in lockstep. Needs root's passwd/smbpasswd - the installer granted
+// passwordless sudo via /etc/sudoers.d/50-photo-frame-wifi (see install script).
+const ACCOUNT_DEFAULT_HASH = (() => {
+  try { return execFileSync('openssl', ['-6', 'ChangeMe'], { encoding: 'utf8' }).trim().split('\n').pop(); } catch (e) { return null; }
+})();
+
+let accountDefaultCache = { at: 0, val: true };
+
+function accountIsDefault() {
+  const now = Date.now();
+  if (now - accountDefaultCache.at < 15000) return accountDefaultCache.val;
+  let def = true; // can't verify -> fail closed and keep forcing the change
+  try {
+    const shadow = execFileSync('sudo', ['-n', 'getent', 'shadow', os.userInfo().username],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const hash = (shadow.split('\n')[0] || '').split(':')[1];
+    def = ACCOUNT_DEFAULT_HASH ? !!(hash && hash === ACCOUNT_DEFAULT_HASH) : true;
+  } catch (e) { /* no sudoers rule or shadow unreadable: fail closed */ }
+  accountDefaultCache = { at: now, val: def };
+  return def;
+}
+
+app.get('/api/account/password-status', (req, res) => {
+  res.json({ default: accountIsDefault(), user: os.userInfo().username });
+});
+
+app.post('/api/account/password', (req, res) => {
+  const pw = typeof ((req.body || {}).password) === 'string' ? String(req.body.password).trim() : '';
+  if (!pw || pw.length < 8 || pw.length > 63) {
+    return res.status(400).json({ ok: false, error: 'New password must be 8-63 characters with no spaces.' });
+  }
+  const user = os.userInfo().username;
+  try {
+    execFileSync('sudo', ['-n', '/usr/bin/passwd', user], { input: pw + '\n' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (e) {
+    const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
+    return res.status(500).json({ ok: false, error: 'Could not set the account password (' + msg + '). Over SSH run: sudo passwd ' + user });
+  }
+  // If Samba is installed, give the share the same password too ("use the same
+  // password"). A failed sync never blocks the account change that already worked.
+  let smbSynced = false;
+  if (fs.existsSync('/usr/bin/smbpasswd') && fs.existsSync('/etc/samba/smb.conf')) {
+    try {
+      execFileSync('sudo', ['-n', '/usr/bin/smbpasswd', '-a', user], { input: pw + '\n' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
+      smbSynced = true;
+      // Share is now in sync - drop its marker so its own modal doesn't nag.
+      try { fs.rmSync(SMB_PASSWORD_MARKER, { force: true }); } catch (e) {}
+    } catch (e) { /* account already changed; report sync status without failing */ }
+  }
+  res.json({ ok: true, smbSynced });
+});
+
 // Simple one-shot current-photo endpoint used by framebuffer loops.
 // Root CA certificate — lets a phone/laptop download it and install it as a
 // trusted root. The installer also adds it to the system CA store; the kiosk's

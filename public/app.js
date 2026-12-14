@@ -540,23 +540,26 @@ refreshWifi().then(() => { if (lastWifiStatus) initApForm(lastWifiStatus); });
 setInterval(refreshWifi, 3000);
 
 // --- Forced password updates -------------------------------------------------
-// The installer defaults the Samba share password to "ChangeMe"; a blocking
-// modal forces a real one. The flag is
-// a marker-file check on the server (/api/smb/password-status).
+// The dpf account login and the Samba share password both start on the
+// installer's "ChangeMe" default; a blocking modal forces real ones. The
+// account flag is a shadow-hash check on the server, the Samba flag is a
+// marker-file check (/api/smb/password-status).
 let secSmbUser = '';
 
 async function updateSecurityModal() {
   const ov = $('secOverlay');
   if (!ov) return;
-  let smbDefault = false;
+  let smbDefault = false, accDefault = false;
   try {
-    const smb = await api('/api/smb/password-status');
+    const [smb, acc] = await Promise.all([api('/api/smb/password-status'), api('/api/account/password-status')]);
     secSmbUser = smb.user || '';
     setSecSmbHint();
     smbDefault = !!smb.default;
+    accDefault = !!acc.default;
   } catch (e) { return; } // server unreachable: leave the screen as-is
+  $('secAccountWrap').style.display = accDefault ? '' : 'none';
   $('secSmbWrap').style.display = smbDefault ? '' : 'none';
-  if (!smbDefault) { ov.classList.add('hidden'); return; }
+  if (!accDefault && !smbDefault) { ov.classList.add('hidden'); return; }
   ov.classList.remove('hidden');
 }
 
@@ -582,7 +585,27 @@ async function secSmbSet() {
 
 const $secWifiSetBtn = $('secWifiSetBtn');
 const $secSmbSetBtn = $('secSmbSetBtn');
+async function secAccSet() {
+  const pw = ($('secAccPass').value || '').trim();
+  const msg = $('secAccMsg'), btn = $('secAccSetBtn');
+  if (pw.length < 8 || pw.length > 63) { msg.textContent = 'New password must be 8-63 characters.'; return; }
+  btn.disabled = true;
+  msg.textContent = 'Saving\u2026';
+  try {
+    const r = await api('/api/account/password', { method: 'POST', body: JSON.stringify({ password: pw }) });
+    $('secAccPass').value = '';
+    msg.textContent = r.smbSynced ? 'Account + Samba share password updated' : 'Account password updated';
+    toast('\u2705 Account password set');
+    updateSecurityModal(); // re-check flags; modal closes once nothing is default
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 $secSmbSetBtn && $secSmbSetBtn.addEventListener('click', secSmbSet);
+$secAccSetBtn && $secAccSetBtn.addEventListener('click', secAccSet);
 updateSecurityModal();               // first check right away
 setInterval(updateSecurityModal, 5000); // then keep the flags fresh
 

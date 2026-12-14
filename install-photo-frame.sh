@@ -55,7 +55,7 @@
 #   PORT         config server port              (default: 443, HTTPS)
 #   KIOSK_URL    URL opened by the kiosk          (default: https://127.0.0.1:<PORT>/display?d=1)
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
-#   SMB_PASSWORD Samba share password             (default: ChangeMe; preset to override)
+#   SMB_PASSWORD Samba share password             (default: ChangeMe, synced to the account password; preset to override)
 #   SMB_SHARE    Samba share name                 (default: photos)
 #   TAILSCALE_AUTHKEY  Auth key for --tailscale: with it set, the install logs
 #                        in automatically; without it, print the auth URL once.
