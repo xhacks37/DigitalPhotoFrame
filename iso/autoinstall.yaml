@@ -153,12 +153,23 @@ autoinstall:
       # Install the app straight from GitHub - the offline source-ZIP path was removed
       # for now. install-photo-frame.sh clones the repo itself (REPO_URL default), so
       # fetching and running it is all that is needed.
+      # Fetch via ANY available downloader: curl -> wget -> python3 urllib. A field
+      # test on a real 26.04 frame found NO curl installed - every retry died at
+      # "curl: command not found" - so never hard-depend on one fetch tool.
       # Exit NON-ZERO when an attempt fails: a oneshot unit that exits 0 stays
       # ACTIVE, and `systemctl start` on an active unit is a no-op - the retry timer
       # would then never re-run. Failed units DO get re-started by start.
       STATUS=0
-      if curl -fsSL https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh -o /tmp/pf-install.sh && \
-        chmod +x /tmp/pf-install.sh && bash /tmp/pf-install.sh --beta --tailscale; then
+      URL=https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh
+      OUT=/tmp/pf-install.sh
+      rm -f "$OUT"
+      fetch(){
+        if command -v curl >/dev/null 2>&1; then curl -fsSL "$URL" -o "$OUT"; return $?; fi
+        if command -v wget >/dev/null 2>&1; then wget -qO "$OUT" "$URL"; return $?; fi
+        if command -v python3 >/dev/null 2>&1; then python3 -c "import urllib.request as u; u.urlretrieve('$URL','$OUT')"; return $?; fi
+        echo "ERROR: no downloader available (no curl, wget or python3)"; return 1
+      }
+      if fetch && [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta --tailscale; then
         touch /var/lib/pf-installed.done
       else
         STATUS=1
