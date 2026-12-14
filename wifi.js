@@ -521,14 +521,36 @@ function startWatchdog(intervalMs = 5000) {
 function apClientCount() {
   const iface = getIface();
   if (!iface) return -1;
+  // Authoritative: iw lists associated stations immediately and drops them on
+  // disassociation. The server usually runs as a root systemd service; prefix
+  // sudo -n otherwise.
   let argv = ['iw', 'dev', iface, 'station', 'dump'];
-  // The server usually runs as a root systemd service; prefix sudo -n otherwise.
   if (!NO_SUDO && typeof process.getuid === 'function' && process.getuid() !== 0) {
     argv = ['sudo', '-n'].concat(argv);
   }
   const res = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-  if (!res || res.error || typeof res.status !== 'number' || res.status !== 0) return -1;
-  return (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+  if (res && !res.error && typeof res.status === 'number' && res.status === 0) {
+    return (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+  }
+  // Fallback when iw is missing or broken: the kernel neighbour table on the
+  // AP subnet. Entries appear once a client associates and takes a DHCP lease;
+  // FAILED entries are skipped (a STALE entry can linger briefly after a
+  // disconnect - acceptable for a rescue-display heuristic). Without this, one
+  // bad `iw` call pins clients to -1 forever and the display never swaps off
+  // the join QR.
+  const neigh = spawnSync('ip', ['neigh', 'show', 'dev', iface], { encoding: 'utf8' });
+  if (!neigh || neigh.error || typeof neigh.status !== 'number' || neigh.status !== 0) return -1;
+  const cfg = readWifi();
+  const prefix = String(cfg.ip || '').replace(/\.\d+$/, ''); // e.g. "192.168.42"
+  if (!prefix) return -1;
+  let n = 0;
+  for (const line of (neigh.stdout || '').split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 3 || !fields[0].startsWith(prefix + '.')) continue;
+    if ((fields[fields.length - 1] || '') === 'FAILED') continue;
+    n += 1;
+  }
+  return n;
 }
 
 module.exports = {
