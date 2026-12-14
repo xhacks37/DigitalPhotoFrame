@@ -690,25 +690,54 @@ app.get('/api/qr', async (req, res) => {
 });
 
 // Everything the display page needs for its hotspot overlay in one payload.
+// AP-client presence with hysteresis. Every raw signal has its own failure mode
+// (iw misses on a wrong iface, the neighbour table goes STALE when a phone
+// stops sending traffic, request-presence expires while the device is simply
+// idle), so combining them per-poll made the display flip back and forth. Now:
+//  - join fires IMMEDIATELY on any positive signal (speed matters when someone
+//    waits for the swap after connecting);
+//  - leave only after signals have been silent for LEAVE_GRACE_MS, which absorbs
+//    ARP blips and one-off detection hiccups;
+//  - when association detection is blind (raw === -1), request presence covers
+//    it: the panel polls every 3s, so an open tab keeps it fresh while a
+//    disconnected device ages out after REQ_FRESH_MS.
+const PRESENCE = { LEAVE_GRACE_MS: 45 * 1000, REQ_FRESH_MS: 5 * 60 * 1000 };
+let hsJoinAt = 0;   // ms timestamp when the joined state began (0 = not joined)
+let hsLastSig = 0;  // ms timestamp of the last positive signal
+
+function hotspotPresence(raw) {
+  const now = Date.now();
+  let sig = false;
+  if (raw >= 1) sig = true;                     // L2 sees clients: authoritative
+  else if (raw === -1) {                        // detection blind: request fallback
+    sig = lastExternalRequest > 0 && now - lastExternalRequest < PRESENCE.REQ_FRESH_MS;
+  }
+  if (sig) { hsLastSig = now; if (!hsJoinAt) hsJoinAt = now; return true; }
+  // Silent: keep the previous state only inside the grace window.
+  if (hsJoinAt && now - hsLastSig > PRESENCE.LEAVE_GRACE_MS) hsJoinAt = 0;
+  return !!hsJoinAt;
+}
+
 function hotspotScreen() {
   const s = wifi.status();
   const active = !!(s.available && s.mode === 'ap' && s.apRunning);
-  let clients = active ? wifi.apClientCount() : 0; // -1 when iw is unavailable
-  if (clients < 0) clients = 0;
-  if (active && clients === 0 && lastExternalRequest && Date.now() - lastExternalRequest < 2 * 60 * 1000) {
-    // Association detection missed it, but a non-loopback request landed —
-    // someone off this box is talking to the frame. Short window (2 min): the
-    // panel polls every 3s while open, so an active phone keeps this fresh and
-    // a disconnected one reverts to the join QR in ~2 minutes instead of being
-    // treated as connected for half an hour.
-    clients = 1;
-  }
+  if (!active) { hsJoinAt = 0; hsLastSig = 0; } // AP down: presence resets
+  let raw = active ? wifi.apClientCount() : 0;  // -1 when association detection is blind
+  const present = active && hotspotPresence(raw);
   return {
     active,
     ssid: active ? (s.apSsid || '') : '',
     password: active ? (s.apPassword || '') : '',
     url: active ? (s.apUrl || '') : '',
-    clients,
+    clients: present ? Math.max(raw >= 0 ? raw : 1, 1) : 0,
+    // Self-explanatory diagnostics when the swap misbehaves on a frame:
+    // raw === -1 -> iw and neighbour table are both blind (check iface);
+    // reqAgeMs large / -1 -> no non-loopback requests recently.
+    diag: {
+      raw,
+      reqAgeMs: lastExternalRequest > 0 ? Date.now() - lastExternalRequest : -1,
+      joinAgeMs: hsJoinAt > 0 ? Date.now() - hsJoinAt : -1,
+    },
   };
 }
 app.get('/api/hotspot', (req, res) => {
