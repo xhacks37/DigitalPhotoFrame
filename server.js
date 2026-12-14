@@ -24,7 +24,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const os = require('os');
 const http = require('http');
 // WiFi setup + fallback-hotspot watchdog (NetworkManager/nmcli). See WIFI.md.
@@ -557,9 +557,26 @@ app.post('/api/system', (req, res) => {
   if (!['poweroff', 'reboot'].includes(action)) {
     return res.status(400).json({ error: 'Unknown action' });
   }
+  // Pick a path that can ACTUALLY run systemctl, so the button never fails
+  // silently: root -> direct; otherwise require passwordless sudo (the
+  // installer grants it) via a cheap probe before spawning.
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  let argv;
+  if (isRoot) {
+    argv = ['systemctl', action];
+  } else {
+    const auth = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' });
+    if (auth.error || auth.status !== 0) {
+      return res.status(503).json({ error: 'This frame user cannot run systemctl without a password.' });
+    }
+    argv = ['sudo', '-n', 'systemctl', action];
+  }
   try {
-    const child = spawn('sudo', ['-n', 'systemctl', action], { detached: true, stdio: 'ignore' });
+    // stdio inherited so any failure lands in the journal; detached keeps the
+    // child alive after systemd stops this unit during shutdown.
+    const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: 'inherit' });
     child.unref();
+    console.log(`[system] settings page requested '${action}' via: ${argv.join(' ')}`);
     res.json({ ok: true, action });
   } catch (e) {
     res.status(500).json({ error: e.message });

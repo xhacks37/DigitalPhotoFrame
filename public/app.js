@@ -689,8 +689,9 @@ setInterval(refreshDisplays, 5000);
 
 // ---- frame power buttons (settings header, top right) ----------
 function powerAction(btn, action, workingLabel) {
-  const verb = action === 'reboot' ? 'restart' : 'shut down';
-  if (!confirm('Do you really want to ' + verb + ' this frame?')) return;
+  // No confirm dialog — one tap acts immediately. The server validates the
+  // privilege path first, so a failure comes back as a visible error instead
+  // of silently doing nothing.
   btn.disabled = true;
   btn.textContent = workingLabel;
   dapi('/api/system', 'POST', { action: action })
