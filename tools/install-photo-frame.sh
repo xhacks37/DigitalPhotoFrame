@@ -7,7 +7,7 @@
 #   sudo bash install-photo-frame.sh [--beta] [--tailscale] [branch-or-tag]
 #
 # What it does:
-#   1. Installs OS dependencies (nodejs, npm, firefox, git, iw — iw lists
+#   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, iw — iw lists
 #      stations associated with the fallback hotspot so the display can tell when
 #      someone has joined the AP) plus
 #      openssh-server, enabled at boot so the frame stays remotely administrable
@@ -133,10 +133,10 @@ done
 # ----------------------------------------------------- dependencies
 # Samba is deliberately not in this list: the photos share is only configured
 # when Samba is already installed (see item 8 above).
-LOG "Installing system dependencies (nodejs, npm, firefox, git, openssh-server)"
+LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, openssh-server)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y nodejs npm firefox x11-utils git openssh-server iw
+apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server iw
 
 # SSH for remote maintenance (LAN access; Tailscale keeps working too).
 if systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1; then
@@ -172,13 +172,29 @@ SRC_DIR="$(pwd)"
 mkdir -p "$APP_DIR" "$APP_DIR/photos" "$APP_DIR/public"
 
 # Data files are never overwritten; code comes from the GitHub clone.
-# rsync step removed — identical exclude list via a tar pipe (tar ships on every
-# Ubuntu base; rsync does not). Same result, one less moving part.
-tar --exclude='./.git' --exclude='./node_modules' --exclude='./photos' \
-  --exclude='./settings.json' --exclude='./current.json' \
-  --exclude='./displays.json' --exclude='./albums.json' \
-  --exclude './backup-*' --exclude='./frame.log' --exclude='./test' \
-  -cf - . | tar -xf - -C "$APP_DIR"
+# Data files are never overwritten; code comes from the GitHub clone.
+# rsync preferred (preserves permissions/timestamps exactly as upstream); a tar
+# fallback carries an identical exclude list because rsync is not guaranteed on
+# a bare desktop seed and a missing tool must never abort the install.
+OVERLAY_OK=0
+if command -v rsync >/dev/null 2>&1; then
+  if rsync -a --exclude '.git/' --exclude 'node_modules/' --exclude 'photos/' \
+    --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
+    --exclude 'albums.json' \
+    --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
+    "$SRC_DIR/" "$APP_DIR/"; then
+    OVERLAY_OK=1
+  else
+    echo "WARN: rsync overlay failed - falling back to tar pipe"
+  fi
+fi
+if [ "$OVERLAY_OK" != "1" ]; then
+  tar -C "$SRC_DIR" --exclude='./.git' --exclude='./node_modules' --exclude='./photos' \
+    --exclude='./settings.json' --exclude='./current.json' \
+    --exclude='./displays.json' --exclude='./albums.json' \
+    --exclude './backup-*' --exclude='./frame.log' --exclude='./test' \
+    -cf - . | tar -xf - -C "$APP_DIR"
+fi
 
 [[ -f "$APP_DIR/package.json" ]] || die "package.json not present after overlay — check REPO_URL contents"
 [[ -f "$APP_DIR/server.js" ]]  || WARN "server.js not found in repo — the app will likely not start"

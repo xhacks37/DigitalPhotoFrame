@@ -63,7 +63,8 @@
 #   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
 #   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
 #
-# The script re-execs through sudo if needed.
+# The script re-execs through sudo if needed; it exits with a clear error
+# instead of hanging silently when no terminal exists to type a password into.
 # ============================================================================
 set -euo pipefail
 
@@ -88,13 +89,22 @@ done
 [[ -n "$BRANCH_ARG" ]] && REPO_REF="$BRANCH_ARG"
 
 if [[ "$(id -u)" != "0" ]]; then
+  # Root is required below (apt, /opt writes, systemd units). Fail fast with a
+  # clear error instead of hanging on an invisible sudo password prompt when
+  # stdout/stderr are not terminals (piped output, detached session, redirect).
+  if [[ ! -t 1 || ! -t 2 ]]; then
+    echo "ERROR: this installer needs root and the shell has no terminal"
+    echo "for a sudo password prompt. Re-run from an interactive terminal:"
+    echo "  sudo bash \"$0\" $*"
+    exit 1
+  fi
   exec sudo bash "$0" "$@"
 fi
 
 SERVER_USER="${SERVER_USER:-dpf}"
 KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
 PORT="${PORT:-443}"
-KIOSK_URL="${KIOSK_URL:-https://127.0.0.1:${PORT}/display?d=1}"
+KIOSK_URL="${KIOSK_URL:-http://127.0.0.1:3737/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
 # Both secrets default to "ChangeMe" so an install never blocks on prompts; the
 # config UI then forces a real password before the frame trusts either one.
@@ -139,54 +149,10 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
   (ufw allow openssh 2>/dev/null || ufw allow ssh 2>/dev/null || true) && LOG "ufw: allow ssh added"
 fi
 
-# ----------------------------------------------------- tailscale (optional)
-# --tailscale installs Tailscale and makes sure it comes up on every boot, so the
-# frame stays reachable from anywhere over your tailnet — no port forwarding or
-# firewall punching needed. Idempotent: re-runs on a machine that already has it
-# just refresh the service state.
-if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
-  if ! command -v tailscale >/dev/null 2>&1; then
-    LOG "Installing Tailscale (--tailscale)…"
-    # Official installer handles repo + package for the current Ubuntu; fall back
-    # to the distro's own package if it can't (no network policy changes beyond that).
-    if ! curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1; then
-      apt-get install -y tailscale || die "could not install Tailscale"
-    fi
-    command -v tailscale >/dev/null 2>&1 || die "Tailscale still not available after install"
-    LOG "Tailscale installed ($(tailscale version 2>/dev/null | head -1))"
-  else
-    LOG "Tailscale already installed — skipping package step"
-  fi
-
-  # Bring it up on every boot and make sure the daemon is running now.
-  systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
-  systemctl start tailscaled >/dev/null 2>&1 || true
-
-  # Login: with TAILSCALE_AUTHKEY preset we connect automatically; otherwise show
-  # whatever `tailscale up` printed (an auth URL on first login is not a failure).
-  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
-    tailscale up --authkey="$TAILSCALE_AUTHKEY" >/dev/null 2>&1 \
-      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
-      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
-  else
-    TS_OUT="$(tailscale up 2>&1)" || true
-    printf '%s\n' "$TS_OUT" | grep -E 'login\.tailscale\.com|Running|Status:' || true
-    if printf '%s\n' "$TS_OUT" | grep -q 'login\.tailscale\.com'; then
-      WARN "Tailscale is waiting for login — open the auth URL above on any device"
-    fi
-  fi
-
-  # Let Tailscale through an active firewall (UDP 41641 is its default port).
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    ufw allow 41641/udp >/dev/null 2>&1 || true
-    LOG "ufw: Tailscale (41641/udp) allowed"
-  fi
-fi
-
-FIREFOX_BIN="$(command -v firefox || true)"
-if [[ -z "$FIREFOX_BIN" ]]; then
-  WARN "firefox not found in PATH — the kiosk will use /usr/bin/firefox and may fail"
-  FIREFOX_BIN=/usr/bin/firefox
+# The kiosk unit runs Firefox through 'snap run' (see photo-frame-kiosk.service
+# below) — check that snap and the firefox snap exist before relying on it.
+if [[ ! -x /usr/bin/snap ]] || ! snap list firefox >/dev/null 2>&1; then
+  WARN "firefox snap not available — kiosk start may fail (install: sudo snap install firefox)"
 fi
 
 # ----------------------------------------------------- fetch source from GitHub
@@ -206,11 +172,29 @@ SRC_DIR="$(pwd)"
 mkdir -p "$APP_DIR" "$APP_DIR/photos" "$APP_DIR/public"
 
 # Data files are never overwritten; code comes from the GitHub clone.
-rsync -a --exclude '.git/' --exclude 'node_modules/' --exclude 'photos/' \
-  --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
-  --exclude 'albums.json' \
-  --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
-  "$SRC_DIR/" "$APP_DIR/"
+# Data files are never overwritten; code comes from the GitHub clone.
+# rsync preferred (preserves permissions/timestamps exactly as upstream); a tar
+# fallback carries an identical exclude list because rsync is not guaranteed on
+# a bare desktop seed and a missing tool must never abort the install.
+OVERLAY_OK=0
+if command -v rsync >/dev/null 2>&1; then
+  if rsync -a --exclude '.git/' --exclude 'node_modules/' --exclude 'photos/' \
+    --exclude 'settings.json' --exclude 'current.json' --exclude 'displays.json' \
+    --exclude 'albums.json' \
+    --exclude 'backup-*/' --exclude 'frame.log' --exclude 'test/' \
+    "$SRC_DIR/" "$APP_DIR/"; then
+    OVERLAY_OK=1
+  else
+    echo "WARN: rsync overlay failed - falling back to tar pipe"
+  fi
+fi
+if [ "$OVERLAY_OK" != "1" ]; then
+  tar -C "$SRC_DIR" --exclude='./.git' --exclude='./node_modules' --exclude='./photos' \
+    --exclude='./settings.json' --exclude='./current.json' \
+    --exclude='./displays.json' --exclude='./albums.json' \
+    --exclude './backup-*' --exclude='./frame.log' --exclude='./test' \
+    -cf - . | tar -xf - -C "$APP_DIR"
+fi
 
 [[ -f "$APP_DIR/package.json" ]] || die "package.json not present after overlay — check REPO_URL contents"
 [[ -f "$APP_DIR/server.js" ]]  || WARN "server.js not found in repo — the app will likely not start"
@@ -334,14 +318,18 @@ mkdir -p "$KIOSK_HOME"
 
 # Dedicated kiosk profile: no session restore, so a crash or a killed browser
 # can never reopen tabs from a previous run — only the display URL shows.
-PROFILE_DIR="$HOME_DIR/.config/photo-frame/kiosk-profile"
+PROFILE_DIR="$HOME_DIR/snap/firefox/common/photo-frame-profile"
 mkdir -p "$PROFILE_DIR"
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$PROFILE_DIR" 2>/dev/null || true
 cat > "$PROFILE_DIR/user.js" << 'PREFS'
 // Photo frame kiosk profile — session restore stays off, always.
 user_pref("browser.startup.page", 1);                      // blank start (URL arg still opens the kiosk)
 user_pref("browser.sessionstore.enabled", false);          // never write a session file
 user_pref("browser.sessionstore.resume_from_crash", false); // nothing to resume after a crash
 PREFS
+# Field failure on Frame-ABCDEF: snapd couldn't create its sibling data dirs
+# because parent snap dirs were root-owned; a leaf-only chown didn't help.
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$HOME_DIR/snap" 2>/dev/null || true
 
 cat > "$KIOSK_HOME/photo-frame-kiosk.service" << UNIT
 [Unit]
@@ -355,7 +343,7 @@ ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset 
 # Import the root CA into Firefox's own profile cert DB (snap Firefox ignores
 # the system trust store). Idempotent; never blocks the kiosk from starting.
 ExecStartPre=-/bin/bash "$APP_DIR/ensure-firefox-trust.sh"
-ExecStart=$FIREFOX_BIN --kiosk --fullscreen -profile "$PROFILE_DIR" $KIOSK_URL
+ExecStart=/usr/bin/snap run firefox --no-remote --kiosk --profile="$PROFILE_DIR" $KIOSK_URL
 Restart=always
 RestartSec=5
 
@@ -590,3 +578,55 @@ Notes:
   - photo-frame-display.service (Xorg/feh) is now removed; no feh/Xorg display
     will run on the frame.
 EOF
+
+# ----------------------------------------------------- tailscale (LAST step)
+# Deliberately at the very end: `tailscale up` without TAILSCALE_AUTHKEY can wait
+# indefinitely for a login approval, and when it used to sit mid-install it blocked
+# clone/npm/service/kiosk setup behind it. Everything else now finishes first, so
+# the frame is usable even while tailnet login is still pending. Idempotent: on a
+# machine that already has Tailscale this just refreshes service state.
+if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
+  if ! command -v tailscale >/dev/null 2>&1; then
+    LOG "Installing Tailscale (--tailscale)…"
+    # Official installer handles repo + package for the current Ubuntu; fall back
+    # to the distro's own package if it can't (no network policy changes beyond that).
+    if ! curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1; then
+      apt-get install -y tailscale || die "could not install Tailscale"
+    fi
+    command -v tailscale >/dev/null 2>&1 || die "Tailscale still not available after install"
+    LOG "Tailscale installed ($(tailscale version 2>/dev/null | head -1))"
+  else
+    LOG "Tailscale already installed — skipping package step"
+  fi
+
+  # Bring it up on every boot and make sure the daemon is running now.
+  systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
+  systemctl start tailscaled >/dev/null 2>&1 || true
+
+  TS_LOG="$(mktemp -t pf-tailscale-up.XXXXXX)"
+  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
+    # Preset auth key: connect automatically. Bounded with timeout so a bad key or
+    # dead network still exits instead of hanging the install.
+    timeout 60s tailscale up --authkey="$TAILSCALE_AUTHKEY" >"$TS_LOG" 2>&1 \
+      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
+      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
+  else
+    # No auth key: print the login URL but never wait on it. A pending approval
+    # stays valid server-side, so approving the URL later still logs the frame in;
+    # `tailscale up` run again later (or a re-flash) refreshes the link.
+    timeout 45s tailscale up >"$TS_LOG" 2>&1 || true
+    if grep -q 'login\.tailscale\.com' "$TS_LOG"; then
+      grep -E 'login\.tailscale\.com' "$TS_LOG" | head -1 || true
+      WARN "Tailscale is waiting for login — open the auth URL above on any device (link stays valid)"
+    else
+      tail -2 "$TS_LOG" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$TS_LOG"
+
+  # Let Tailscale through an active firewall (UDP 41641 is its default port).
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow 41641/udp >/dev/null 2>&1 || true
+    LOG "ufw: Tailscale (41641/udp) allowed"
+  fi
+fi
