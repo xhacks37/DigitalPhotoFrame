@@ -52,6 +52,16 @@ app.use(express.json());
 // served separately with proper caching further down.
 app.use(express.static(path.join(APP_DIR, 'public'), { maxAge: 0, etag: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-store') }));
 
+// Journal visibility for every mutating API call: logs method + path so stale
+// pages, near-miss URLs and drops are all visible after the fact. GET/HEAD are
+// skipped (the kiosk polls them constantly).
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    console.log('[api]', req.method, req.originalUrl || req.path);
+  }
+  next();
+});
+
 // Last time a non-loopback client touched the server — fallback signal for AP
 // client presence when association tools (iw/neighbour table) cannot see it:
 // wrong interface or missing tooling otherwise pins clients to 0 forever and
