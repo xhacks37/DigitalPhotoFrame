@@ -13,9 +13,8 @@
  *
  * 2. Fallback hotspot: a watchdog polls NetworkManager; whenever this machine has
  *    no infrastructure Wi-Fi connection it starts a persistent AP connection
- *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, WPA2 password
- *    ChangeMe — a blank password makes it an OPEN network (no security
- *    properties at all), for phones
+ *    ("PhotoFrame-AP", default SSID PhotoFrame-Setup, open by design - no
+ *    password, no security properties at all), for phones
  *    that repeatedly fail WPA2 joins); IPv4 192.168.42.1/24) so you can reach https://<ap-ip>/ (port 443 by default;
  *    plain http on :3737 stays available for compatibility) and fix the
  *    network settings from the web UI. When the machine is back on a real network,
@@ -58,7 +57,7 @@ const HOTSPOT_CON_NAME = 'PhotoFrame-AP'; // stable NetworkManager connection na
 const DEFAULT_WIFI = {
   enabled: true,
   ssid: 'PhotoFrame-Setup',
-  password: 'ChangeMe', // keep in sync with the installer default and the UI's forced-update check
+  password: '', // OPEN network by design; blank password = no security
   ip: '192.168.42.1',
 };
 
@@ -165,7 +164,14 @@ function notPrivilegedError() {
 function readWifi() {
   let obj = null;
   try { obj = JSON.parse(fs.readFileSync(WIFI_FILE, 'utf8')); } catch {}
-  return { ...DEFAULT_WIFI, ...(obj || {}) };
+  const cfg = { ...DEFAULT_WIFI, ...(obj || {}) };
+  // Legacy installs wrote "ChangeMe"; the AP is open by design now. Migrate any
+  // saved default to a blank password and persist it once.
+  if (cfg.password === 'ChangeMe') {
+    cfg.password = '';
+    try { fs.writeFileSync(WIFI_FILE, JSON.stringify(cfg, null, 2) + '\n'); } catch {}
+  }
+  return cfg;
 }
 
 function writeWifi(cfg) {
@@ -452,11 +458,6 @@ function setHotspot(body) {
       if (err) return { ok: false, error: err };
       cfg.ssid = body.ssid.trim();
     }
-    if (typeof body.password === 'string') {
-      const err = validatePass(body.password);
-      if (err) return { ok: false, error: err };
-      cfg.password = body.password.trim();
-    }
     if (typeof body.ip === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(body.ip.trim())) {
       cfg.ip = body.ip.trim();
     }
@@ -464,7 +465,7 @@ function setHotspot(body) {
   const saved = writeWifi(cfg);
   // If the AP is already running with old settings, restart it with the new ones.
   if (isApRunning()) downHotspot();
-  return { ok: true, hotspot: { enabled: saved.enabled, ssid: saved.ssid, password: saved.password, ip: saved.ip } };
+  return { ok: true, hotspot: { enabled: saved.enabled, ssid: saved.ssid, ip: saved.ip } };
 }
 
 // ------------------------------------------------------------------ watchdog

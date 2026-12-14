@@ -30,12 +30,12 @@
 #      never suspend" + xset keep-awake in the kiosk unit)
 #   8. Only with --beta: installs Samba if missing and exposes
 #      /opt/photo-frame/photos as the "photos" network share (user: dpf;
-#      password defaults to ChangeMe, config UI forces replacement). A normal
+#      the AP is open by design - no password at all. A normal
 #      install never touches SMB — manage an existing share manually or re-run
 #      with --beta.
-#   9. Writes default rescue-hotspot settings (wifi.json, password defaults to
-#      ChangeMe) plus a sudoers drop-in giving $SERVER_USER full passwordless
-#      sudo (Wi-Fi panel, fallback-hotspot watchdog, forced-password updates,
+#   9. Writes default rescue-hotspot settings (wifi.json - the AP is open by
+#      design, no password) plus a sudoers drop-in giving $SERVER_USER full passwordless
+#      sudo (Wi-Fi panel, fallback-hotspot watchdog,
 #      service management and admin over SSH). If
 #      this machine ever loses its Wi-Fi connection it starts broadcasting a
 #      fallback hotspot automatically, so you can still reach the panel and fix
@@ -56,7 +56,6 @@
 #   KIOSK_URL    URL opened by the kiosk          (default: https://127.0.0.1:<PORT>/display?d=1)
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
 #   SMB_PASSWORD Samba share password             (default: ChangeMe; preset to override)
-#   WIFI_PASSWORD Rescue-hotspot AP password      (default: ChangeMe; preset to override)
 #   SMB_SHARE    Samba share name                 (default: photos)
 #   TAILSCALE_AUTHKEY  Auth key for --tailscale: with it set, the install logs
 #                        in automatically; without it, print the auth URL once.
@@ -106,11 +105,10 @@ KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
 PORT="${PORT:-443}"
 KIOSK_URL="${KIOSK_URL:-http://127.0.0.1:3737/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
-# Both secrets default to "ChangeMe" so an install never blocks on prompts; the
-# config UI then forces a real password before the frame trusts either one.
-# Preset them in the environment (e.g. SMB_PASSWORD=... bash install-...) to keep
-# your own values instead of the default.
-WIFI_PASSWORD="${WIFI_PASSWORD:-ChangeMe}"
+# The Samba share password defaults to "ChangeMe" so an install never blocks on
+# prompts; the config UI then forces a real one before the frame trusts it.
+# Preset it in the environment (e.g. SMB_PASSWORD=... bash install-...) to keep
+# your own value instead of the default.
 SMB_PASSWORD="${SMB_PASSWORD:-ChangeMe}"
 SMB_SHARE="${SMB_SHARE:-photos}"
 
@@ -283,17 +281,11 @@ SUDOERS_FILE=/etc/sudoers.d/50-photo-frame-wifi
 cat > "$SUDOERS_FILE" << EOF
 # Photo frame: full passwordless sudo for $SERVER_USER (the config server user
 # and the SSH login). Needed by the WiFi panel, the fallback-hotspot watchdog,
-# the config UI's forced-password-update endpoint and general administration.
+# and general administration.
 $SERVER_USER ALL=(ALL) NOPASSWD: ALL
 EOF
 chmod 440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null 2>&1 || rm -f "$SUDOERS_FILE"
-
-# Rescue-hotspot password: ChangeMe unless preset in the environment. The WiFi
-# panel in the config UI forces a real one whenever that default is still saved.
-if [[ "$WIFI_PASSWORD" == "ChangeMe" ]]; then
-  WARN "Rescue-hotspot password left at default 'ChangeMe' — replace it in the config UI (WiFi panel)"
-fi
 
 # Hotspot config (never clobber an existing wifi.json).
 if [[ ! -f "$APP_DIR/wifi.json" ]]; then
@@ -301,7 +293,7 @@ if [[ ! -f "$APP_DIR/wifi.json" ]]; then
 {
   "enabled": true,
   "ssid": "PhotoFrame-Setup",
-  "password": "$WIFI_PASSWORD",
+  "password": "",
   "ip": "192.168.42.1"
 }
 EOF

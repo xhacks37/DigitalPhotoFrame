@@ -85,14 +85,10 @@
           <label for="apSsidInput">Hotspot SSID</label>
           <input id="apSsidInput" type="text" placeholder="PhotoFrame-Setup" />
         </div>
-        <div class="field">
-          <label for="apPassInput">Hotspot password</label>
-          <input id="apPassInput" type="password" autocomplete="off" placeholder="leave blank for an open network" />
-        </div>
         <button type="button" class="btn" id="apSaveBtn">Save hotspot settings</button>
       </div>
       <div class="settings-status" id="wifiStatus"></div>
-      <p class="fineprint">The hotspot is a rescue network: it only starts when this machine has no Wi-Fi connection of its own, and stops as soon as Wi-Fi comes back. Change the SSID/password above before you need it (leave the password blank for an open network) — then join it from any phone or laptop to fix the WiFi here.</p>
+      <p class="fineprint">The hotspot is a rescue network: it only starts when this machine has no Wi-Fi connection of its own, and stops as soon as Wi-Fi comes back. The hotspot is open — no password — so any phone or laptop can join it. Change the SSID above before you need it, then join and open the panel to fix the WiFi here.</p>
     </section>
 
     <section class="settings-card">
@@ -137,19 +133,10 @@
   <!-- Forced password-update modal: shown while a secret is still on its install default -->
   <div id="secOverlay" class="usb-overlay hidden">
     <div class="usb-modal" role="dialog" aria-modal="true" aria-labelledby="secTitle">
-      <h2 id="secTitle">&#128274; Replace default passwords</h2>
-      <p>Some secrets are still on the installer's default, so anyone who can
-         see this network could guess them. Set real ones now &mdash; these panels
-         stay behind this dialog until you have.</p>
-      <div id="secWifiWrap">
-        <p><strong>Rescue-hotspot password</strong> &mdash; used by the fallback Wi-Fi network:</p>
-        <div class="field">
-          <label for="secWifiPass">New hotspot password (8&ndash;63 characters)</label>
-          <input id="secWifiPass" type="password" autocomplete="off" />
-        </div>
-        <button type="button" class="btn" id="secWifiSetBtn">Set hotspot password</button>
-        <span id="secWifiMsg" class="settings-status"></span>
-      </div>
+      <h2 id="secTitle">&#128274; Replace default password</h2>
+      <p>The photos share password is still on the installer's default, so
+         anyone who can see this network could guess it. Set a real one now —
+         this panel stays behind this dialog until you have.</p>
       <div id="secSmbWrap">
         <p><strong>Samba share password</strong> &mdash; used when mounting the photos share:</p>
         <div class="field">

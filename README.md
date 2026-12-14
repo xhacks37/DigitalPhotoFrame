@@ -117,12 +117,11 @@ The installer:
    SMB — manage an existing share manually, or re-run with `--beta`
 
 The installer does **not** prompt for secrets — it runs fully unattended.
-The Samba share password and the rescue-hotspot AP password both default to
-`ChangeMe`, and the config UI blocks until you replace them: while either is
-still on that default, a dialog forces a real 8–63 character password (the
-share can also be changed over SSH with `sudo smbpasswd -a <user>`). To skip
-the default entirely, preset them via environment:
-`SMB_PASSWORD=... WIFI_PASSWORD=... sudo bash install-photo-frame.sh`.
+The Samba share password defaults to `ChangeMe`, and the config UI blocks until
+you replace it (the share can also be changed over SSH with
+`sudo smbpasswd -a <user>`). To skip the default, preset it via environment:
+`SMB_PASSWORD=... sudo bash install-photo-frame.sh`. The rescue-hotspot AP is
+always open — no password at all.
 
 To take a frame down again, **keeping your photos**:
 

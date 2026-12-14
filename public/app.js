@@ -475,9 +475,8 @@ async function refreshWifi() {
 function initApForm(st) {
   const cb = $('apEnabled');
   if (cb && document.activeElement !== cb) cb.checked = !!st.hotspotEnabled;
-  const ssidInput = $('apSsidInput'), passInput = $('apPassInput');
+  const ssidInput = $('apSsidInput');
   if (ssidInput && !ssidInput.value) ssidInput.value = st.apSsid || '';
-  if (passInput && !passInput.value) passInput.value = st.apPassword || '';
 }
 
 async function wifiScan() {
@@ -521,7 +520,6 @@ async function apSave() {
   const body = {
     enabled: $('apEnabled').checked,
     ssid: $('apSsidInput').value.trim(),
-    password: $('apPassInput').value,
   };
   try {
     await api('/api/wifi/hotspot', { method: 'PUT', body: JSON.stringify(body) });
@@ -542,17 +540,14 @@ refreshWifi().then(() => { if (lastWifiStatus) initApForm(lastWifiStatus); });
 setInterval(refreshWifi, 3000);
 
 // --- Forced password updates -------------------------------------------------
-// The installer defaults the rescue-hotspot and Samba share passwords to
-// "ChangeMe"; a blocking modal forces a real one before anything else matters.
-// The wifi flag rides along with every /api/wifi/status poll; the Samba flag is
+// The installer defaults the Samba share password to "ChangeMe"; a blocking
+// modal forces a real one. The flag is
 // a marker-file check on the server (/api/smb/password-status).
-const DEFAULT_PASSWORD = 'ChangeMe'; // keep in sync with wifi.js, the installer and server.js
 let secSmbUser = '';
 
 async function updateSecurityModal() {
   const ov = $('secOverlay');
   if (!ov) return;
-  const wifiDefault = !!(lastWifiStatus && lastWifiStatus.apPassword === DEFAULT_PASSWORD);
   let smbDefault = false;
   try {
     const smb = await api('/api/smb/password-status');
@@ -560,30 +555,11 @@ async function updateSecurityModal() {
     setSecSmbHint();
     smbDefault = !!smb.default;
   } catch (e) { return; } // server unreachable: leave the screen as-is
-  $('secWifiWrap').style.display = wifiDefault ? '' : 'none';
   $('secSmbWrap').style.display = smbDefault ? '' : 'none';
-  if (!wifiDefault && !smbDefault) { ov.classList.add('hidden'); return; }
+  if (!smbDefault) { ov.classList.add('hidden'); return; }
   ov.classList.remove('hidden');
 }
 
-async function secWifiSet() {
-  const pw = ($('secWifiPass').value || '').trim();
-  const msg = $('secWifiMsg'), btn = $('secWifiSetBtn');
-  if (pw.length < 8 || pw.length > 63) { msg.textContent = 'New password must be 8-63 characters.'; return; }
-  btn.disabled = true;
-  msg.textContent = 'Saving…';
-  try {
-    await api('/api/wifi/hotspot', { method: 'PUT', body: JSON.stringify({ password: pw }) });
-    $('secWifiPass').value = '';
-    msg.textContent = '';
-    toast('\u2705 Rescue-hotspot password updated');
-    refreshWifi(); // pull fresh status; the flag should clear and close the dialog
-  } catch (e) {
-    msg.textContent = e.message;
-  } finally {
-    btn.disabled = false;
-  }
-}
 
 async function secSmbSet() {
   const pw = ($('secSmbPass').value || '').trim();
@@ -605,7 +581,6 @@ async function secSmbSet() {
 }
 
 const $secWifiSetBtn = $('secWifiSetBtn');
-$secWifiSetBtn && $secWifiSetBtn.addEventListener('click', secWifiSet);
 const $secSmbSetBtn = $('secSmbSetBtn');
 $secSmbSetBtn && $secSmbSetBtn.addEventListener('click', secSmbSet);
 updateSecurityModal();               // first check right away
