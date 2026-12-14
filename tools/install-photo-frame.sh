@@ -149,50 +149,6 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
   (ufw allow openssh 2>/dev/null || ufw allow ssh 2>/dev/null || true) && LOG "ufw: allow ssh added"
 fi
 
-# ----------------------------------------------------- tailscale (optional)
-# --tailscale installs Tailscale and makes sure it comes up on every boot, so the
-# frame stays reachable from anywhere over your tailnet — no port forwarding or
-# firewall punching needed. Idempotent: re-runs on a machine that already has it
-# just refresh the service state.
-if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
-  if ! command -v tailscale >/dev/null 2>&1; then
-    LOG "Installing Tailscale (--tailscale)…"
-    # Official installer handles repo + package for the current Ubuntu; fall back
-    # to the distro's own package if it can't (no network policy changes beyond that).
-    if ! curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1; then
-      apt-get install -y tailscale || die "could not install Tailscale"
-    fi
-    command -v tailscale >/dev/null 2>&1 || die "Tailscale still not available after install"
-    LOG "Tailscale installed ($(tailscale version 2>/dev/null | head -1))"
-  else
-    LOG "Tailscale already installed — skipping package step"
-  fi
-
-  # Bring it up on every boot and make sure the daemon is running now.
-  systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
-  systemctl start tailscaled >/dev/null 2>&1 || true
-
-  # Login: with TAILSCALE_AUTHKEY preset we connect automatically; otherwise show
-  # whatever `tailscale up` printed (an auth URL on first login is not a failure).
-  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
-    tailscale up --authkey="$TAILSCALE_AUTHKEY" >/dev/null 2>&1 \
-      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
-      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
-  else
-    TS_OUT="$(tailscale up 2>&1)" || true
-    printf '%s\n' "$TS_OUT" | grep -E 'login\.tailscale\.com|Running|Status:' || true
-    if printf '%s\n' "$TS_OUT" | grep -q 'login\.tailscale\.com'; then
-      WARN "Tailscale is waiting for login — open the auth URL above on any device"
-    fi
-  fi
-
-  # Let Tailscale through an active firewall (UDP 41641 is its default port).
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    ufw allow 41641/udp >/dev/null 2>&1 || true
-    LOG "ufw: Tailscale (41641/udp) allowed"
-  fi
-fi
-
 FIREFOX_BIN="$(command -v firefox || true)"
 if [[ -z "$FIREFOX_BIN" ]]; then
   WARN "firefox not found in PATH — the kiosk will use /usr/bin/firefox and may fail"
@@ -602,3 +558,55 @@ Notes:
   - photo-frame-display.service (Xorg/feh) is now removed; no feh/Xorg display
     will run on the frame.
 EOF
+
+# ----------------------------------------------------- tailscale (LAST step)
+# Deliberately at the very end: `tailscale up` without TAILSCALE_AUTHKEY can wait
+# indefinitely for a login approval, and when it used to sit mid-install it blocked
+# clone/npm/service/kiosk setup behind it. Everything else now finishes first, so
+# the frame is usable even while tailnet login is still pending. Idempotent: on a
+# machine that already has Tailscale this just refreshes service state.
+if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
+  if ! command -v tailscale >/dev/null 2>&1; then
+    LOG "Installing Tailscale (--tailscale)…"
+    # Official installer handles repo + package for the current Ubuntu; fall back
+    # to the distro's own package if it can't (no network policy changes beyond that).
+    if ! curl -fsSL https://tailscale.com/install.sh | sh >/dev/null 2>&1; then
+      apt-get install -y tailscale || die "could not install Tailscale"
+    fi
+    command -v tailscale >/dev/null 2>&1 || die "Tailscale still not available after install"
+    LOG "Tailscale installed ($(tailscale version 2>/dev/null | head -1))"
+  else
+    LOG "Tailscale already installed — skipping package step"
+  fi
+
+  # Bring it up on every boot and make sure the daemon is running now.
+  systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
+  systemctl start tailscaled >/dev/null 2>&1 || true
+
+  TS_LOG="$(mktemp -t pf-tailscale-up.XXXXXX)"
+  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
+    # Preset auth key: connect automatically. Bounded with timeout so a bad key or
+    # dead network still exits instead of hanging the install.
+    timeout 60s tailscale up --authkey="$TAILSCALE_AUTHKEY" >"$TS_LOG" 2>&1 \
+      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
+      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
+  else
+    # No auth key: print the login URL but never wait on it. A pending approval
+    # stays valid server-side, so approving the URL later still logs the frame in;
+    # `tailscale up` run again later (or a re-flash) refreshes the link.
+    timeout 45s tailscale up >"$TS_LOG" 2>&1 || true
+    if grep -q 'login\.tailscale\.com' "$TS_LOG"; then
+      grep -E 'login\.tailscale\.com' "$TS_LOG" | head -1 || true
+      WARN "Tailscale is waiting for login — open the auth URL above on any device (link stays valid)"
+    else
+      tail -2 "$TS_LOG" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$TS_LOG"
+
+  # Let Tailscale through an active firewall (UDP 41641 is its default port).
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow 41641/udp >/dev/null 2>&1 || true
+    LOG "ufw: Tailscale (41641/udp) allowed"
+  fi
+fi
