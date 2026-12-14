@@ -311,6 +311,9 @@ user_pref("browser.startup.page", 1);                      // blank start (URL a
 user_pref("browser.sessionstore.enabled", false);          // never write a session file
 user_pref("browser.sessionstore.resume_from_crash", false); // nothing to resume after a crash
 PREFS
+# Field failure on Frame-ABCDEF: snapd couldn't create its sibling data dirs
+# because parent snap dirs were root-owned; a leaf-only chown didn't help.
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$HOME_DIR/snap" 2>/dev/null || true
 
 cat > "$KIOSK_HOME/photo-frame-kiosk.service" << UNIT
 [Unit]
