@@ -104,7 +104,7 @@ fi
 SERVER_USER="${SERVER_USER:-dpf}"
 KIOSK_USER="${KIOSK_USER:-$SERVER_USER}"
 PORT="${PORT:-443}"
-KIOSK_URL="${KIOSK_URL:-https://127.0.0.1:${PORT}/display?d=1}"
+KIOSK_URL="${KIOSK_URL:-http://127.0.0.1:3737/display?d=1}"
 SMB_USER="${SMB_USER:-$SERVER_USER}"
 # Both secrets default to "ChangeMe" so an install never blocks on prompts; the
 # config UI then forces a real password before the frame trusts either one.
@@ -149,10 +149,10 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
   (ufw allow openssh 2>/dev/null || ufw allow ssh 2>/dev/null || true) && LOG "ufw: allow ssh added"
 fi
 
-FIREFOX_BIN="$(command -v firefox || true)"
-if [[ -z "$FIREFOX_BIN" ]]; then
-  WARN "firefox not found in PATH — the kiosk will use /usr/bin/firefox and may fail"
-  FIREFOX_BIN=/usr/bin/firefox
+# The kiosk unit runs Firefox through 'snap run' (see photo-frame-kiosk.service
+# below) — check that snap and the firefox snap exist before relying on it.
+if [[ ! -x /usr/bin/snap ]] || ! snap list firefox >/dev/null 2>&1; then
+  WARN "firefox snap not available — kiosk start may fail (install: sudo snap install firefox)"
 fi
 
 # ----------------------------------------------------- fetch source from GitHub
@@ -302,8 +302,9 @@ mkdir -p "$KIOSK_HOME"
 
 # Dedicated kiosk profile: no session restore, so a crash or a killed browser
 # can never reopen tabs from a previous run — only the display URL shows.
-PROFILE_DIR="$HOME_DIR/.config/photo-frame/kiosk-profile"
+PROFILE_DIR="$HOME_DIR/snap/firefox/common/photo-frame-profile"
 mkdir -p "$PROFILE_DIR"
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$PROFILE_DIR" 2>/dev/null || true
 cat > "$PROFILE_DIR/user.js" << 'PREFS'
 // Photo frame kiosk profile — session restore stays off, always.
 user_pref("browser.startup.page", 1);                      // blank start (URL arg still opens the kiosk)
@@ -323,7 +324,7 @@ ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset 
 # Import the root CA into Firefox's own profile cert DB (snap Firefox ignores
 # the system trust store). Idempotent; never blocks the kiosk from starting.
 ExecStartPre=-/bin/bash "$APP_DIR/ensure-firefox-trust.sh"
-ExecStart=$FIREFOX_BIN --kiosk --fullscreen -profile "$PROFILE_DIR" $KIOSK_URL
+ExecStart=/usr/bin/snap run firefox --no-remote --kiosk --profile="$PROFILE_DIR" $KIOSK_URL
 Restart=always
 RestartSec=5
 
