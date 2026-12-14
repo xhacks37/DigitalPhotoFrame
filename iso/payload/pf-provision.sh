@@ -78,8 +78,9 @@ done
 #        OPEN fallback hotspot until WiFi is configured, so the owner can reach
 #        the Settings UI from a phone/laptop on first boot; as soon as network
 #        exists this unit clones and runs install-photo-frame.sh --beta
-#        --tailscale (--beta keeps local input enabled for testing and adds
-#        Samba; --tailscale installs it and brings Tailscale up every boot). ---
+#        (--beta keeps local input enabled for testing and adds Samba). The ISO
+#        no longer passes --tailscale; add it manually on a frame if wanted:
+#        sudo apt-get install curl && curl -fsSL https://tailscale.com/install.sh | sh ---
 cat >/usr/local/sbin/photo-frame-auto-install.sh <<'AUTOSH'
 #!/bin/bash
 # Photo Frame auto-install wrapper: loops run-installer.sh until success.
@@ -160,9 +161,9 @@ net_ok && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - auto-install
 # idempotent and preserve existing data, so retry freely until it completes.
 [ -e /var/lib/pf-installed.done ] && exit 0
 
-# The desktop seed ships neither curl nor git, and the upstream installer's
-# --tailscale step needs curl (curl | sh). Pre-install it up front so a fresh
-# frame never trips over "curl: command not found" again.
+# The desktop seed ships neither curl nor git; upstream scripts occasionally
+# call curl. Pre-install it up front so a fresh frame never trips over
+# "curl: command not found" again.
 if command -v apt-get >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
   apt-get install -y curl >/dev/null 2>&1 || true
 fi
@@ -186,7 +187,7 @@ fetch(){
   if command -v python3 >/dev/null 2>&1; then python3 -c "import urllib.request as u; u.urlretrieve('$URL','$OUT')"; return $?; fi
   echo "ERROR: no downloader available (no curl, wget or python3)"; return 1
 }
-if fetch && [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta --tailscale; then
+if fetch && [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta; then
   touch /var/lib/pf-installed.done
 else
   STATUS=1
