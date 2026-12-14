@@ -566,7 +566,12 @@ function apClientCount() {
   for (const line of (neigh.stdout || '').split('\n')) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 3 || !fields[0].startsWith(prefix + '.')) continue;
-    if ((fields[fields.length - 1] || '') === 'FAILED') continue;
+    // Only live-confirmed entries count. A disconnected phone leaves a STALE
+    // entry behind for hours, which would pin clients >=1 forever and keep the
+    // display on the settings QR with nothing connected. REACHABLE = verified
+    // in the last seconds; PERMANENT = statically configured (not our case).
+    const state = fields[fields.length - 1] || '';
+    if (!(state === 'REACHABLE' || state === 'PERMANENT')) continue;
     n += 1;
   }
   return n;
