@@ -160,6 +160,13 @@ net_ok && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - auto-install
 # idempotent and preserve existing data, so retry freely until it completes.
 [ -e /var/lib/pf-installed.done ] && exit 0
 
+# The desktop seed ships neither curl nor git, and the upstream installer's
+# --tailscale step needs curl (curl | sh). Pre-install it up front so a fresh
+# frame never trips over "curl: command not found" again.
+if command -v apt-get >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
+  apt-get install -y curl >/dev/null 2>&1 || true
+fi
+
 # Install the app straight from GitHub - the offline source-ZIP path was removed
 # for now. install-photo-frame.sh clones the repo itself (REPO_URL default), so
 # fetching and running it is all that is needed.
