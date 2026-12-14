@@ -47,7 +47,10 @@ if (!fs.existsSync(PHOTOS_DIR)) fs.mkdirSync(PHOTOS_DIR, { recursive: true });
 
 const app = express();
 app.use(express.json());
-app.use(express.static(path.join(APP_DIR, 'public')));
+// Settings UI assets (HTML/JS/CSS) must never be cached by the browser:
+// stale app.js silently broke the power buttons on a frame. Photos are
+// served separately with proper caching further down.
+app.use(express.static(path.join(APP_DIR, 'public'), { maxAge: 0, etag: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-store') }));
 
 // Last time a non-loopback client touched the server — fallback signal for AP
 // client presence when association tools (iw/neighbour table) cannot see it:
