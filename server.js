@@ -49,6 +49,19 @@ const app = express();
 app.use(express.json());
 app.use(express.static(path.join(APP_DIR, 'public')));
 
+// Last time a non-loopback client touched the server — fallback signal for AP
+// client presence when association tools (iw/neighbour table) cannot see it:
+// wrong interface or missing tooling otherwise pins clients to 0 forever and
+// the display never swaps off the join QR. The settings UI's 3s refresh keeps
+// this fresh while a phone has the panel open; loopback/link-local are ignored
+// (the kiosk display polls over 127.0.0.1).
+let lastExternalRequest = 0;
+app.use((req, res, next) => {
+  const ip = req.socket.remoteAddress || '';
+  if (ip && !/^(127\.|::1|fe80::)/.test(ip)) lastExternalRequest = Date.now();
+  next();
+});
+
 // --------------------------------------------------------- path helpers
 // Resolve a photo id ("file.jpg") to a safe absolute path within PHOTOS_DIR.
 function normalizeId(id) {
@@ -679,12 +692,20 @@ app.get('/api/qr', async (req, res) => {
 function hotspotScreen() {
   const s = wifi.status();
   const active = !!(s.available && s.mode === 'ap' && s.apRunning);
+  let clients = active ? wifi.apClientCount() : 0; // -1 when iw is unavailable
+  if (clients < 0) clients = 0;
+  if (active && clients === 0 && lastExternalRequest && Date.now() - lastExternalRequest < 30 * 60 * 1000) {
+    // Association detection missed it, but a non-loopback request landed —
+    // someone off this box is talking to the frame. Treat them as connected
+    // while the AP is up so the display swaps off the join QR.
+    clients = 1;
+  }
   return {
     active,
     ssid: active ? (s.apSsid || '') : '',
     password: active ? (s.apPassword || '') : '',
     url: active ? (s.apUrl || '') : '',
-    clients: active ? wifi.apClientCount() : 0, // -1 when iw is unavailable
+    clients,
   };
 }
 app.get('/api/hotspot', (req, res) => {

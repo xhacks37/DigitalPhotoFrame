@@ -518,8 +518,27 @@ function startWatchdog(intervalMs = 5000) {
 // be run — callers treat any non-positive value as "no clients observed" so a
 // machine without iw simply stays on the join-QR stage. The installer adds iw
 // to its dependency list.
+// The AP's actual interface: prefer what NetworkManager reports as actively
+// broadcasting a wifi-ap connection; fall back to the first Wi-Fi device. A
+// frame with more than one radio can otherwise report 0 clients no matter how
+// many phones are associated, because iw and the neighbour-table fallback were
+// being run against the wrong interface.
+function apIface() {
+  try {
+    const res = spawnSync(NMCLI_BIN, ['-t', '-f', 'DEVICE,TYPE', 'connection', 'show', '--active'],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 });
+    if (res && !res.error && typeof res.status === 'number' && res.status === 0) {
+      for (const line of String(res.stdout || '').split('\n')) {
+        const i = line.lastIndexOf(':');
+        if (i > 0 && line.slice(i + 1) === 'wifi-ap') return line.slice(0, i);
+      }
+    }
+  } catch (e) { /* nmcli unavailable: fall through */ }
+  return getIface();
+}
+
 function apClientCount() {
-  const iface = getIface();
+  const iface = apIface();
   if (!iface) return -1;
   // Authoritative: iw lists associated stations immediately and drops them on
   // disassociation. The server usually runs as a root systemd service; prefix
@@ -556,6 +575,7 @@ function apClientCount() {
 module.exports = {
   status: statusSnapshot,
   apClientCount,
+  apIface,
   scan,
   connectWifi,
   setHotspot,
