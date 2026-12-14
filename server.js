@@ -56,10 +56,32 @@ app.use(express.static(path.join(APP_DIR, 'public')));
 // this fresh while a phone has the panel open; loopback/link-local are ignored
 // (the kiosk display polls over 127.0.0.1).
 let lastExternalRequest = 0;
+// Addresses belonging to this machine: any interface IP plus the AP subnet IP.
+// Traffic aimed at those is self-traffic (the kiosk polls display.html over
+// its own AP address rather than 127.0.0.1), and must never count as an
+// external client — otherwise constant self-hits keep the request-presence
+// fallback alive forever and, with a blind L2 detector, pin "joined" permanently.
+const SELF_IP_TTL_MS = 5 * 1000; // AP IP can change via setHotspot; refresh often enough
+let selfIps = new Set();
+let selfIpsAt = -Infinity;
+function ownIps() {
+  const now = Date.now();
+  if (now - selfIpsAt < SELF_IP_TTL_MS) return selfIps;
+  const s = new Set();
+  try {
+    for (const addrs of Object.values(os.networkInterfaces())) {
+      for (const a of addrs || []) if (!a.internal && a.family === 'IPv4') s.add(a.address);
+    }
+    const cfg = readWifi();
+    if (cfg && typeof cfg.ip === 'string' && cfg.ip.trim()) s.add(cfg.ip.trim());
+  } catch (e) { /* best effort */ }
+  selfIps = s; selfIpsAt = now;
+  return selfIps;
+}
 app.use((req, res, next) => {
   let ip = req.socket.remoteAddress || '';
   if (ip.startsWith('::ffff:')) ip = ip.slice(7); // IPv4-mapped loopback
-  if (ip && !/^(127\.|::1|fe80::)/.test(ip)) lastExternalRequest = Date.now();
+  if (ip && !/^(127\.|::1|fe80::)/.test(ip) && !ownIps().has(ip)) lastExternalRequest = Date.now();
   next();
 });
 

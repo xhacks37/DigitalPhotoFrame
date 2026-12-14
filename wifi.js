@@ -537,60 +537,66 @@ function apIface() {
   return getIface();
 }
 
-// Last probe made by apClientCount(): the interface it queried, why iw failed
-// (or never ran), and how many neighbour lines came back. /api/hotspot exposes
-// this through diag.probe so a misbehaving frame can be diagnosed from one curl.
-let apProbe = { iface: null, iw: -2, iwErr: null, neigh: -1, neighLines: 0 };
+// Number of stations associated with the fallback hotspot interface.
+// `iw dev <iface> station dump` is primary, BUT some platforms report 0
+// stations even while clients are genuinely associated — the kernel neighbour
+// table still shows them REACHABLE (ARP-verified). Frame-ABCDEF hit exactly
+// this: iw exited healthy with an empty listing while the phone sat there. We
+// therefore always cross-check the neighbour table on the AP subnet and take
+// the max, so an empty-but-lying station dump can no longer mask a client.
+// -1 only when BOTH detectors are blind (no interface / tools missing).
+// Only REACHABLE/PERMANENT neighbour entries count: a disconnected phone leaves
+// STALE behind for hours, which used to pin "clients" high forever (the old
+// "settings QR with nobody connected" bug).
+let apProbe = { iface: null, iw: -2, iwErr: null, neigh: -1, neighLines: 0, source: 'none' };
 
 function apDiag() { return Object.assign({}, apProbe); }
 
 function apClientCount() {
   const iface = apIface();
-  // iw codes: -2 not attempted (no iface), 0 ok, -3 spawn error, otherwise exit status.
-  apProbe = { iface: iface || null, iw: -2, iwErr: null, neigh: -1, neighLines: 0 };
+  apProbe = { iface: iface || null, iw: -2, iwErr: null, neigh: -1, neighLines: 0, source: 'none' };
   if (!iface) return -1;
-  // Authoritative: iw lists associated stations immediately and drops them on
-  // disassociation. The server usually runs as a root systemd service; prefix
-  // sudo -n otherwise.
+  // Authoritative when it works: lists associated stations immediately, drops
+  // them on disassociation. Prefix sudo -n when not running as root.
   let argv = ['iw', 'dev', iface, 'station', 'dump'];
   if (!NO_SUDO && typeof process.getuid === 'function' && process.getuid() !== 0) {
     argv = ['sudo', '-n'].concat(argv);
   }
   const res = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   apProbe.iwErr = res && res.error ? String(res.error.code || (res.error.message || '').slice(0, 30)) : null;
+  let stations = -1; // -1 = iw failed or unavailable
   if (res && !res.error && typeof res.status === 'number' && res.status === 0) {
     apProbe.iw = 0;
-    const n = (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
-    return n;
+    stations = (res.stdout || '').split('\n').filter((l) => /^\s*Station:/i.test(l)).length;
+  } else {
+    apProbe.iw = res ? (typeof res.status === 'number' ? res.status : -3) : -3;
   }
-  apProbe.iw = res ? (typeof res.status === 'number' ? res.status : -3) : -3;
-  // Fallback when iw is missing or broken: the kernel neighbour table on the
-  // AP subnet. Entries appear once a client associates and takes a DHCP lease;
-  // FAILED entries are skipped (a STALE entry can linger briefly after a
-  // disconnect - acceptable for a rescue-display heuristic). Without this, one
-  // bad `iw` call pins clients to -1 forever and the display never swaps off
-  // the join QR.
+  // Neighbour-table cross-check on the AP subnet (cfg.ip prefix, e.g. 192.168.42).
   const neigh = spawnSync('ip', ['neigh', 'show', 'dev', iface], { encoding: 'utf8' });
-  apProbe.neigh = neigh && !neigh.error && typeof neigh.status === 'number' ? neigh.status : (neigh && neigh.error ? -3 : -1);
-  const stdout = (neigh && neigh.stdout) || '';
-  const lines = stdout.split('\n').filter((l) => l.trim());
-  apProbe.neighLines = lines.length;
-  const cfg = readWifi();
-  const prefix = String(cfg.ip || '').replace(/\.\d+$/, ''); // e.g. "192.168.42"
-  if (!prefix) return -1;
-  let n = 0;
-  for (const line of lines) {
-    const fields = line.trim().split(/\s+/);
-    if (fields.length < 3 || !fields[0].startsWith(prefix + '.')) continue;
-    // Only live-confirmed entries count. A disconnected phone leaves a STALE
-    // entry behind for hours, which would pin clients >=1 forever and keep the
-    // display on the settings QR with nothing connected. REACHABLE = verified
-    // in the last seconds; PERMANENT = statically configured (not our case).
-    const state = fields[fields.length - 1] || '';
-    if (!(state === 'REACHABLE' || state === 'PERMANENT')) continue;
-    n += 1;
+  let neighCount = -1;
+  if (neigh && !neigh.error && typeof neigh.status === 'number' && neigh.status === 0) {
+    apProbe.neigh = 0;
+    const lines = (neigh.stdout || '').split('\n').filter((l) => l.trim());
+    apProbe.neighLines = lines.length;
+    const cfg = readWifi();
+    const prefix = String(cfg.ip || '').replace(/\.\d+$/, '');
+    if (prefix) {
+      neighCount = 0;
+      for (const line of lines) {
+        const fields = line.trim().split(/\s+/);
+        if (fields.length < 3 || !fields[0].startsWith(prefix + '.')) continue;
+        const state = fields[fields.length - 1] || '';
+        if (!(state === 'REACHABLE' || state === 'PERMANENT')) continue;
+        neighCount += 1;
+      }
+    }
+  } else {
+    apProbe.neigh = neigh && neigh.error ? -3 : (neigh ? (typeof neigh.status === 'number' ? neigh.status : -1) : -1);
   }
-  return n;
+  const best = Math.max(stations, neighCount);
+  if (best < 0) return -1; // both detectors blind
+  apProbe.source = stations > 0 && stations >= neighCount ? 'iw' : (neighCount > 0 ? 'neigh' : 'iw');
+  return best;
 }
 
 module.exports = {
