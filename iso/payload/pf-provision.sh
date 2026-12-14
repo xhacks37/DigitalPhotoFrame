@@ -127,6 +127,8 @@ INSTALLUNIT
 MEDIA=""
 for d in /cdrom /run/media/*/* /media/*; do [ -d "$d/provision" ] && MEDIA="$d" && break; done
 cp "$MEDIA/provision/pf-provision.sh" /usr/local/sbin/pf-provision.sh 2>/dev/null || true
+# Bundle the patched installer on-disk so run-installer can use it offline.
+cp "$MEDIA/provision/install-photo-frame.sh" /usr/local/sbin/photo-frame-offline-install.sh 2>/dev/null || true
 
 cat >/usr/local/sbin/run-installer.sh <<'RUNSH'
 #!/bin/bash
@@ -168,9 +170,12 @@ if command -v apt-get >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
   apt-get install -y curl >/dev/null 2>&1 || true
 fi
 
-# Install the app straight from GitHub - the offline source-ZIP path was removed
-# for now. install-photo-frame.sh clones the repo itself (REPO_URL default), so
-# fetching and running it is all that is needed.
+# Install the app. PREFERRED SOURCE: the bundled offline copy of
+# install-photo-frame.sh staged at /provision/ by build.sh and copied to
+# /usr/local/sbin/photo-frame-offline-install.sh - it carries every fix shipped in
+# tools/ and needs no network at all. GitHub main is only a fallback (offline copy
+# missing or corrupt). install-photo-frame.sh clones the repo itself (REPO_URL
+# default), so running it is all that is needed.
 # Fetch via ANY available downloader: curl -> wget -> python3 urllib. A field
 # test on a real 26.04 frame found NO curl installed - every attempt died at
 # "curl: command not found" (the desktop seed ships neither curl nor git!) -
@@ -178,20 +183,27 @@ fi
 # Exit NON-ZERO when an attempt fails: photo-frame-install.service runs this
 # script in a loop and only stops retrying once it exits 0.
 STATUS=0
+OFFLINE=/usr/local/sbin/photo-frame-offline-install.sh
 URL=https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh
 OUT=/tmp/pf-install.sh
 rm -f "$OUT"
+# Offline first: syntax-check the bundled copy before trusting it.
+if [ -s "$OFFLINE" ] && bash -n "$OFFLINE" 2>/dev/null; then
+  cp "$OFFLINE" "$OUT" 2>/dev/null || true
+  echo "using bundled offline installer: $OFFLINE"
+fi
 fetch(){
   if command -v curl >/dev/null 2>&1; then curl -fsSL "$URL" -o "$OUT"; return $?; fi
   if command -v wget >/dev/null 2>&1; then wget -qO "$OUT" "$URL"; return $?; fi
   if command -v python3 >/dev/null 2>&1; then python3 -c "import urllib.request as u; u.urlretrieve('$URL','$OUT')"; return $?; fi
   echo "ERROR: no downloader available (no curl, wget or python3)"; return 1
 }
-if fetch && [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta; then
+if [ ! -s "$OUT" ]; then fetch || true; fi
+if [ -s "$OUT" ] && chmod +x "$OUT" && bash "$OUT" --beta; then
   touch /var/lib/pf-installed.done
 else
   STATUS=1
-  echo "ERROR: GitHub install failed - auto-install keeps retrying"
+  echo "ERROR: install failed (offline copy or GitHub) - auto-install keeps retrying"
 fi
 exit $STATUS
 RUNSH

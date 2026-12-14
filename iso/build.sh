@@ -18,18 +18,22 @@ command -v xorriso >/dev/null || { echo "xorriso required: apt-get install xorri
 
 mkdir -p "$(dirname "$OUT")"; rm -f "$OUT"
 # Stage our files, then -add the stage dir from INSIDE it so contents map to ISO
-# root (autoinstall.yaml, user-data at /, provision/pf-provision.sh at /provision/).
+# root (autoinstall.yaml, user-data at /, provision/pf-provision.sh +
+# provision/install-photo-frame.sh at /provision/).
 # Multi-session grow keeps the original El Torito/EFI boot catalog intact.
 STAGE="$HERE/build/stage"
 rm -rf "$STAGE"; mkdir -p "$STAGE/provision" "$STAGE/boot/grub"
 cp "$HERE/autoinstall.yaml"        "$STAGE/autoinstall.yaml"
 cp "$HERE/user-data"               "$STAGE/user-data"
 cp "$HERE/payload/pf-provision.sh" "$STAGE/provision/pf-provision.sh"
+# The patched installer itself: shipped in the ISO so frames never depend on a
+# GitHub push to get today's fixes (run-installer prefers this, GitHub as fallback).
+cp "$HERE/../tools/install-photo-frame.sh" "$STAGE/provision/install-photo-frame.sh"
 # Force LF line endings into the ISO regardless of the checkout's state:
 # CRLF scripts can't execute on Linux (shebang gets a trailing CR) and CRLF
 # breaks Subiquity's late-commands sh parsing. Guard proves it afterward.
-sed -i 's/\r$//' "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh"
-for f in "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh"; do
+sed -i 's/\r$//' "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh" "$STAGE/provision/install-photo-frame.sh"
+for f in "$STAGE/autoinstall.yaml" "$STAGE/user-data" "$STAGE/provision/pf-provision.sh" "$STAGE/provision/install-photo-frame.sh"; do
   if grep -q $'\r' "$f"; then echo "FAIL: CR contamination in $f"; exit 1; fi
 done
 
