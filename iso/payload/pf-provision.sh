@@ -115,7 +115,20 @@ if id -u dpf >/dev/null 2>&1; then
   chown -R dpf:dpf /home/dpf 2>/dev/null || true
   chmod 755 /home/dpf 2>/dev/null || true
 fi
-ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
+# Connectivity probe: ICMP ping fails on some routers even when TCP/DNS work
+# fine (field-observed: "network: DOWN" logged while apt fetched packages
+# seconds later). Check DNS+TCP resolution too before declaring DOWN.
+net_ok(){
+  ping -c1 -W2 8.8.8.4 >/dev/null 2>&1 && return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c "import socket;socket.create_connection('us.archive.ubuntu.com',80,timeout=4).close()" 2>/dev/null && return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 4 -o /dev/null "http://us.archive.ubuntu.com/ubuntu/" 2>/dev/null && return 0
+  fi
+  return 1
+}
+net_ok && echo "network: up" || echo "network: DOWN (no Wi-Fi yet - retry timer will keep trying)"
 [ -d /opt/photo-frame ] && exit 0
 
 # Install the app straight from GitHub - the offline source-ZIP path was removed
