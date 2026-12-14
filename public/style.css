@@ -106,6 +106,17 @@ main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; d
 .display-btns .upload-btn { flex: 0 0 auto; }
 .displays-empty { color: var(--muted); font-size: 12px; font-style: italic; margin: 4px 0 0; }
 
+/* frame power buttons (settings header, top right) */
+.hdr-btn {
+  cursor: pointer; user-select: none; display: inline-flex; align-items: center; gap: 8px;
+  background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+  padding: 10px 16px; border-radius: 10px; font-weight: 600; font-family: inherit;
+  transition: filter .12s ease, border-color .12s ease;
+}
+.hdr-btn:hover { filter: brightness(1.15); border-color: var(--accent); }
+.hdr-btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+.hdr-btn-danger:hover { border-color: #e05252; color: #ffa3a3; }
+
 /* browser display link (header) */
 .btn-display {
   cursor: pointer; user-select: none; display: inline-flex; align-items: center; gap: 8px;

@@ -241,7 +241,9 @@ async function refreshDisplays() {
 }
 
 function rotationOptions(selValue) {
-  return ['0', '90', '180', '270']
+  // null/undefined = follow the global Playback rotation ("Auto")
+  const autoSel = (selValue === null || selValue === undefined) ? ' selected' : '';
+  return '<option value=""' + autoSel + '>Auto \u2014 follow global</option>' + ['0', '90', '180', '270']
     .map((v) => '<option value="' + v + '"' + (Number(v) === Number(selValue) ? ' selected' : '') + '>' + v + '\u00b0</option>')
     .join('');
 }
@@ -316,7 +318,7 @@ function renderDisplays() {
     f3.innerHTML = '<label>Rotation</label>';
     const rotSel = document.createElement('select');
     rotSel.innerHTML = rotationOptions(d.rotation);
-    rotSel.addEventListener('change', () => saveDisplay(d.id, { rotation: Number(rotSel.value) }));
+    rotSel.addEventListener('change', () => saveDisplay(d.id, { rotation: rotSel.value === '' ? null : Number(rotSel.value) }));
     f3.appendChild(rotSel);
 
     const f4 = document.createElement('div');
@@ -684,6 +686,26 @@ $('addDisplayBtn').addEventListener('click', () => createDisplay($('dupSelect').
 
 refreshDisplays();
 setInterval(refreshDisplays, 5000);
+
+// ---- frame power buttons (settings header, top right) ----------
+function powerAction(btn, action, workingLabel) {
+  const verb = action === 'reboot' ? 'restart' : 'shut down';
+  if (!confirm('Do you really want to ' + verb + ' this frame?')) return;
+  btn.disabled = true;
+  btn.textContent = workingLabel;
+  dapi('/api/system', 'POST', { action: action })
+    .then(() => displayStatus(workingLabel))
+    .catch((e) => {
+      btn.disabled = false;
+      btn.textContent = action === 'reboot' ? '\u21bb Restart' : '\u23fb Shutdown';
+      displayStatus('Power command failed: ' + e.message, true);
+    });
+}
+(function wirePowerButtons() {
+  const offBtn = $('powerOffBtn'), onBtn = $('powerRestartBtn');
+  if (offBtn) offBtn.addEventListener('click', () => powerAction(offBtn, 'poweroff', 'Frame is shutting down\u2026'));
+  if (onBtn) onBtn.addEventListener('click', () => powerAction(onBtn, 'reboot', 'Frame is restarting\u2026'));
+})();
 
 // ---- tailscale login QR (settings UI) ------------------------------------
 let tsAuthUrl = '';

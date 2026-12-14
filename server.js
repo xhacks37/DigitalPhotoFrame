@@ -213,7 +213,12 @@ function loadDisplays() {
           id: d.id,
           name: typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 40) : 'Display ' + d.id,
           interval: Number.isInteger(d.interval) && d.interval >= 0 && d.interval <= 3600 ? d.interval : DEFAULT_SETTINGS.interval,
-          rotation: Number.isInteger(d.rotation) && ALLOWED_ROTATIONS.has(d.rotation) ? d.rotation : 0,
+          // null = follow the global Playback rotation; an explicit integer is
+          // an override. Stored 0 migrates to null (see comment above).
+          rotation: (function () {
+            const r = Number.isInteger(d.rotation) && ALLOWED_ROTATIONS.has(d.rotation) ? d.rotation : null;
+            return r === 0 ? null : r;
+          })(),
           folderFilter,
           index: Number.isInteger(d.index) && d.index >= 0 ? d.index : 0,
           currentId: typeof d.currentId === 'string' && d.currentId.length > 0 ? d.currentId : null,
@@ -229,13 +234,13 @@ function loadDisplays() {
 }
 
 // Ensure the master display always exists (locked, independent).
-(function ensureMasterDisplay() {
+function ensureMasterDisplay() {
   if (!findDisplay(MASTER_DISPLAY_ID)) {
     displays = [{
       id: MASTER_DISPLAY_ID,
       name: 'Master display',
       interval: DEFAULT_SETTINGS.interval,
-      rotation: 0,
+      rotation: null, // follows the global Playback rotation until overridden
       folderFilter: '',
       index: 0,
       currentId: null,
@@ -243,7 +248,9 @@ function loadDisplays() {
     }, ...displays];
     try { saveDisplays(); } catch (e) { console.warn('could not persist master display: ' + e.message); }
   }
-})();
+}
+
+ensureMasterDisplay(); // self-heal on startup (also called by GET /api/displays)
 
 function saveDisplays() {
   writeJsonTmp(DISPLAYS_FILE, {
@@ -286,7 +293,11 @@ function masterDisplayName(d) {
 function displayState(d) {
   if (d.group && findDisplay(d.group)) {
     const st = displayState(findDisplay(d.group));
-    return { ...st, rotation: d.rotation, writtenAt: Date.now() };
+    return {
+      ...st,
+      rotation: Number.isInteger(d.rotation) ? d.rotation : readSettings().rotation,
+      writtenAt: Date.now(),
+    };
   }
   return ownDisplayState(d);
 }
@@ -296,7 +307,8 @@ function ownDisplayState(d) {
   if (d.interval > 0 && photos.length) {
     const idx = d.index % photos.length;
     return {
-      writtenAt: Date.now(), mode: 'loop', interval: d.interval, rotation: d.rotation,
+      writtenAt: Date.now(), mode: 'loop', interval: d.interval,
+      rotation: Number.isInteger(d.rotation) ? d.rotation : readSettings().rotation,
       count: photos.length, list: photos.map((p) => p.id), index: idx, currentId: photos[idx].id,
     };
   }
@@ -373,10 +385,14 @@ function normalizeDisplayPatch(body, d) {
     if (!Number.isInteger(v) || v < 0 || v > 3600) throw new Error('Interval must be an integer between 0 and 3600 seconds');
     out.interval = v;
   }
-  if (body.rotation !== undefined && body.rotation !== null) {
-    const v = Number(body.rotation);
-    if (!Number.isInteger(v) || !ALLOWED_ROTATIONS.has(v)) throw new Error('Rotation must be one of 0, 90, 180 or 270 degrees');
-    out.rotation = v;
+  if (body.rotation !== undefined) {
+    if (body.rotation === null) {
+      out.rotation = null; // follow the global Playback rotation
+    } else {
+      const v = Number(body.rotation);
+      if (!Number.isInteger(v) || !ALLOWED_ROTATIONS.has(v)) throw new Error('Rotation must be one of 0, 90, 180 or 270 degrees');
+      out.rotation = v;
+    }
   }
   if (body.folderFilter !== undefined && body.folderFilter !== null) {
     const v = Array.isArray(body.folderFilter) ? filterParts(body.folderFilter).join(',')
@@ -524,7 +540,30 @@ app.post('/api/settings', (req, res) => {
       : (typeof body.folderFilter === 'string' ? body.folderFilter.trim() : ''));
   const settings = { interval, rotation, folderFilter };
   writeSettings(settings);
+  // Push the new global settings to every connected screen immediately:
+  // library carries it for pages that read lib.settings, and a dispstate
+  // rebroadcast covers screens in display mode (they ignore 'state' events).
+  displays.forEach((d) => broadcastDisplayState(d));
+  broadcastLibrary();
   res.json(readSettings());
+});
+
+// Frame power control from the settings page. The service runs as dpf with a
+// passwordless-sudo rule installed by the installer, so systemctl can be
+// invoked directly. Spawned detached and unref'd: systemd terminates us during
+// shutdown, so the response is sent first and nothing waits on the child.
+app.post('/api/system', (req, res) => {
+  const action = String((req.body || {}).action || '').toLowerCase();
+  if (!['poweroff', 'reboot'].includes(action)) {
+    return res.status(400).json({ error: 'Unknown action' });
+  }
+  try {
+    const child = spawn('sudo', ['-n', 'systemctl', action], { detached: true, stdio: 'ignore' });
+    child.unref();
+    res.json({ ok: true, action });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // -------------------------------------------------------------- displays API
@@ -541,6 +580,9 @@ function displayView(d) {
 }
 
 app.get('/api/displays', (req, res) => {
+  // Self-heal: if displays.json was reset/corrupted, the master is re-added
+  // before we respond, so it always shows up in the Displays area.
+  ensureMasterDisplay();
   res.json({ displays: displays.map(displayView) });
 });
 
