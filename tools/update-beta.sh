@@ -204,16 +204,28 @@ fi
 # ------------------------------------------------------------- 4. restart + health check
 systemctl restart "$UNIT" 2>/dev/null || sudo systemctl restart "$UNIT"
 
+# Health-check probe order mirrors server.js's own defaults: an explicit
+# $PORT override first, then HTTPS on 443 (current default), then the legacy
+# plain-HTTP compat port 3737, and finally 39099 from much older frames. A
+# frame whose app listens anywhere else would otherwise fail every health
+# check and roll itself back forever.
 port="$(grep -m1 '^PORT=' "$APP_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)"
-[[ -z "$port" ]] && port=39099
+probe_urls=()
+if [[ -n "$port" ]]; then
+  probe_urls=("https://127.0.0.1:$port/api/config" "http://127.0.0.1:$port/api/config")
+else
+  probe_urls=("https://127.0.0.1:443/api/config" "http://127.0.0.1:3737/api/config" "http://127.0.0.1:39099/api/config")
+fi
 healthy=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
-  if curl -sfk "https://127.0.0.1:$port/api/config" >/dev/null 2>&1 \
-     || curl -sf  "http://127.0.0.1:$port/api/config" >/dev/null 2>&1; then
-    healthy=1
-    break
-  fi
+  for u in "${probe_urls[@]}"; do
+    if curl -sfk --max-time 2 "$u" >/dev/null 2>&1 \
+       || curl -sf  --max-time 2 "$u" >/dev/null 2>&1; then
+      healthy=1; break
+    fi
+  done
+  [[ "$healthy" == "1" ]] && break
 done
 
 if [[ "$healthy" != "1" ]]; then
