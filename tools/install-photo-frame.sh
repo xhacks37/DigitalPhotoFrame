@@ -230,7 +230,7 @@ Group=$SERVER_USER
 # with a narrow bounding set, sudo cannot drop privileges after its setuid exec
 # and dies with EPERM ("could not restore to saved user id").
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN CAP_DAC_OVERRIDE # CAP_CHOWN/CAP_DAC_OVERRIDE: sudo-spawned chpasswd/usermod need these to write /etc/shadow
 Environment=PORT=$PORT
 ExecStart=/usr/bin/node $APP_DIR/server.js
 Restart=always
