@@ -846,8 +846,17 @@ app.get('/api/hotspot', (req, res) => {
 // Beta frames (installer --beta -> .beta marker) render colored status marks on
 // the settings sections; ?admin=true previews them anywhere. Marks themselves
 // persist server-side so any device opening the panel sees the same annotations.
+// Beta flag: BETA_MODE=1 in .env is the source of truth (installer --beta writes
+// it); the legacy .beta marker file still counts so older installs behave alike.
+function envBeta() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+    return /(^|\n)\s*BETA_MODE\s*=\s*(1|true|yes)\b/i.test(raw);
+  } catch (e) { return false; }
+}
+
 app.get('/api/config', (req, res) => {
-  res.json({ beta: fs.existsSync(path.join(__dirname, '.beta')) });
+  res.json({ beta: envBeta() || fs.existsSync(path.join(__dirname, '.beta')) });
 });
 
 const DESIGN_NOTES = path.join(__dirname, '.design-notes.json');
@@ -858,9 +867,11 @@ app.get('/api/design-notes', (req, res) => {
   catch (e) { res.json({}); }
 });
 
-// Full-map POST: keys are section ids from each .settings-head's data-section;
-// a missing/empty value clears that mark. Junk statuses are ignored.
+// Changes are admin-only: the UI only offers the dropdowns under ?admin=true,
+// but the server enforces it too so nothing can mutate marks without it.
 app.post('/api/design-notes', (req, res) => {
+  if (String(req.query.admin || '').toLowerCase() !== 'true')
+    return res.status(403).json({ error: 'admin=true required to change design marks' });
   // Merge into what's stored: a section present with a valid status is marked,
   // one present empty/absent-value is cleared, unknown keys ignored. Partial
   // POSTs must never wipe marks other sections carry.

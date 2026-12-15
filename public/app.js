@@ -809,7 +809,7 @@ function applyDesignMarks(marks) {
           const s = h.querySelector('.designer-select');
           if (s && s.value) marks[h.dataset.section] = s.value;
         }
-        api('/api/design-notes', { method: 'POST', body: JSON.stringify(marks) })
+        api('/api/design-notes' + (ADMIN_MODE ? '?admin=true' : ''), { method: 'POST', body: JSON.stringify(marks) })
           .catch(() => toast('Could not save the section mark', true));
       });
       head.appendChild(sel);

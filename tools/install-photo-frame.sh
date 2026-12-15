@@ -142,6 +142,14 @@ fi
 # plain installs stay clean. The Settings UI also previews them under ?admin=true
 # on any frame, beta or not.
 if [[ "$BETA_MODE" -eq 1 ]]; then
+  # The beta flag persists in .env — the single source of truth for whether this
+  # frame's UI shows designer status colors. The legacy .beta marker is written
+  # too, as a fallback for installs that predate the .env convention.
+  ENV_FILE="$APP_DIR/.env"
+  if ! grep -q '^BETA_MODE=' "$ENV_FILE" 2>/dev/null; then
+    printf 'BETA_MODE=1\n' >> "$ENV_FILE"
+    chown "$SERVER_USER:$SERVER_USER" "$ENV_FILE" 2>/dev/null || true
+  fi
   touch "$APP_DIR/.beta"
   chown "$SERVER_USER:$SERVER_USER" "$APP_DIR/.beta" 2>/dev/null || true
 fi
