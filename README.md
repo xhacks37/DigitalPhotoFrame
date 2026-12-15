@@ -100,8 +100,8 @@ sudo bash install-photo-frame.sh          # latest main
 sudo bash install-photo-frame.sh v1.2.0   # or any branch/tag (REPO_URL/REPO_REF can override)
 ```
 
-Flags: `--beta` keeps local input enabled for testing; `--tailscale` installs
-Tailscale and enables it at boot (no login — signing in happens on demand from the
+Flags: `--beta` installs from the `beta` branch and keeps local input enabled for
+testing; `--tailscale` installs Tailscale and enables it at boot (no login — signing in happens on demand from the
 Settings UI, which can also install Tailscale itself if the flag was skipped).
 
 
