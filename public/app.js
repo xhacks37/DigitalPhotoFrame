@@ -783,8 +783,9 @@ function applyDesignMarks(marks) {
     const section = head.closest('section');
     if (!section) continue;
     const marked = marks[head.dataset.section] || '';
-    // Beta frames color every section: unmarked ones default to green "working".
-    const visual = marked || (document.body.dataset.beta === '1' ? 'working' : '');
+    // Beta frames color every section; unmarked ones default to red "do not
+    // touch" — nothing is done until the designer marks it green/amber.
+    const visual = marked || (document.body.dataset.beta === '1' ? 'do-not-touch' : '');
     section.classList.remove('working', 'in-progress', 'do-not-touch');
     if (visual) section.classList.add(visual);
     const sel = head.querySelector('.designer-select');
