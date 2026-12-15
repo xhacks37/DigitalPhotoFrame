@@ -72,9 +72,10 @@ APP_DIR=/opt/photo-frame
 REPO_URL="${REPO_URL:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
 REPO_REF="${REPO_REF:-main}"
 
-# Argument parsing: --beta (anywhere) keeps local input devices enabled for
-# beta testing; --tailscale (anywhere) installs Tailscale and enables it at boot;
-# the first non-flag argument is the branch or tag to install.
+# Argument parsing: --beta (anywhere) installs from the beta branch and keeps
+# local input devices enabled for beta testing; --tailscale (anywhere) installs
+# Tailscale and enables it at boot; the first non-flag argument is the branch or
+# tag to install.
 BETA_MODE=0
 TAILSCALE_MODE=0
 BRANCH_ARG=""
@@ -87,6 +88,11 @@ for arg in "$@"; do
   esac
 done
 [[ -n "$BRANCH_ARG" ]] && REPO_REF="$BRANCH_ARG"
+# --beta installs from the beta branch — unless a ref was given explicitly
+# (CLI argument or REPO_REF environment variable always wins).
+if [[ "$BETA_MODE" == "1" && "$REPO_REF" == "main" ]]; then
+  REPO_REF="beta"
+fi
 
 if [[ "$(id -u)" != "0" ]]; then
   # Root is required below (apt, /opt writes, systemd units). Fail fast with a
