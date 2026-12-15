@@ -156,6 +156,15 @@ if [[ "$BETA_MODE" -eq 1 ]]; then
     printf 'BETA_MODE=1\n' >> "$ENV_FILE"
     chown "$SERVER_USER:$SERVER_USER" "$ENV_FILE" 2>/dev/null || true
   fi
+  # Beta frames keep themselves up to date: tools/update-beta.sh checks
+  # origin/beta every 5 minutes (photo-frame-update.timer, installed below) and
+  # applies new pushes behind a syntax gate + backup/rollback. This flag is the
+  # switch it looks for; delete it to stop auto-updating on this frame. A value
+  # already present (e.g. deliberately set to something else) is never touched.
+  if ! grep -q '^AUTO_UPDATE=' "$ENV_FILE" 2>/dev/null; then
+    printf 'AUTO_UPDATE=1\n' >> "$ENV_FILE"
+    chown "$SERVER_USER:$SERVER_USER" "$ENV_FILE" 2>/dev/null || true
+  fi
   touch "$APP_DIR/.beta"
   chown "$SERVER_USER:$SERVER_USER" "$APP_DIR/.beta" 2>/dev/null || true
 fi
@@ -166,7 +175,7 @@ fi
 LOG "Installing system dependencies (nodejs, npm, firefox, git, rsync, openssh-server)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server iw
+apt-get install -y rsync nodejs npm firefox x11-utils git openssh-server iw curl
 
 # SSH for remote maintenance (LAN access; Tailscale keeps working too).
 if systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1; then
@@ -285,6 +294,54 @@ fi
 systemctl daemon-reload
 systemctl enable photo-frame.service
 systemctl restart photo-frame.service
+
+# Beta frames auto-install new pushes from origin/beta. The updater script
+# itself arrived via the overlay above (tools/update-beta.sh); all that's left
+# is to schedule it and give it permission to restart the app service.
+if [[ "$BETA_MODE" -eq 1 ]]; then
+  chmod +x "$APP_DIR/tools/update-beta.sh" 2>/dev/null || true
+
+  cat > /etc/systemd/system/photo-frame-update.service << UPDATES
+[Unit]
+Description=Photo Frame beta auto-update (check origin/beta for new pushes)
+ConditionPathExists=$APP_DIR/tools/update-beta.sh
+After=network-online.target photo-frame.service
+Wants=network-online.target photo-frame.service
+
+[Service]
+Type=oneshot
+User=$SERVER_USER
+Group=$SERVER_USER
+ExecStart=/bin/bash $APP_DIR/tools/update-beta.sh
+StandardOutput=journal
+StandardError=journal
+UPDATES
+
+  cat > /etc/systemd/system/photo-frame-update.timer << UPDATERT
+[Unit]
+Description=Check for new photo-frame beta pushes every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+
+[Install]
+WantedBy=timers.target
+UPDATERT
+
+  # The updater runs as $SERVER_USER but needs to stop/restart the app service;
+  # grant exactly those two commands, nothing else. An invalid drop-in is
+  # removed instead of leaving a broken sudo setup behind.
+  SYSTEMCTL_BIN="$(command -v systemctl)"
+  cat > /etc/sudoers.d/50-photo-frame-update << SUDOERS
+$SERVER_USER ALL=(ALL) NOPASSWD: $SYSTEMCTL_BIN stop photo-frame.service, $SYSTEMCTL_BIN restart photo-frame.service
+SUDOERS
+  chmod 440 /etc/sudoers.d/50-photo-frame-update
+  visudo -cf /etc/sudoers.d/50-photo-frame-update \
+    || { rm -f /etc/sudoers.d/50-photo-frame-update; WARN "sudoers drop-in failed validation"; }
+
+  systemctl daemon-reload
+  systemctl enable --now photo-frame-update.timer
+fi
 
 # Make browsers trust the photo-frame certificate chain. tls.js generates the
 # root CA (certs/ca.crt) on first start, so wait a moment for it.
