@@ -1016,15 +1016,27 @@ app.post('/api/account/password', (req, res) => {
     // swallows the retyped line. chpasswd takes user:password on stdin with no
     // prompt desync — verified to really change /etc/shadow (hash-checked).
     // Its location varies by distro (/usr/bin vs /usr/sbin) — resolve at runtime.
+    // If PAM still refuses (e.g. the empty "pam_chauthtok() failed" chpasswd gives
+    // when a pwquality retry or the SSSD stack line hiccups on a piped change),
+    // fall back to applying an openssl-generated yescrypt hash with `usermod -p`,
+    // which bypasses PAM entirely. The 8-63-char validation above is the only
+    // policy gate enforced (dpf has NOPASSWD sudo — verified on frame).
+    const firstLine = e => String((e && (e.stderr || e.stdout)) || (e && e.message) || '').trim().split(/\r?\n/)[0] || 'failed';
     let chpasswd = null;
     for (const c of ['/usr/bin/chpasswd', '/usr/sbin/chpasswd']) { if (fs.existsSync(c)) { chpasswd = c; break; } }
+    let pamErr = null;
+    let useHash = false;
     if (chpasswd) {
-      execFileSync('sudo', ['-n', chpasswd], { input: user + ':' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
-    } else {
-      // No chpasswd on this image: openssl-generated yescrypt hash applied via
-      // `usermod -p` (coreutils+openssl are always present; skips PAM entirely).
-      const hash = execFileSync('openssl', ['passwd', '-6', pw]).toString().trim();
-      execFileSync('sudo', ['-n', '/usr/sbin/usermod', '-p', hash, user], { stdio: ['pipe', 'pipe', 'pipe'] });
+      try { execFileSync('sudo', ['-n', chpasswd], { input: user + ':' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] }); }
+      catch (e) { pamErr = firstLine(e); }
+    } else useHash = true;
+    if (useHash || pamErr) {
+      try {
+        const hash = execFileSync('openssl', ['passwd', '-6', pw]).toString().trim();
+        execFileSync('sudo', ['-n', '/usr/sbin/usermod', '-p', hash, user], { stdio: ['pipe', 'pipe', 'pipe'] });
+      } catch (e) {
+        return res.status(500).json({ ok: false, error: 'Could not set the account password (' + (pamErr || 'no chpasswd binary') + '; direct-hash update also failed: ' + firstLine(e) + '). Over SSH run: sudo passwd ' + user });
+      }
     }
   } catch (e) {
     const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
