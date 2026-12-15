@@ -2,7 +2,7 @@
 #
 # photo-frame beta auto-update (installed by install-photo-frame.sh --beta).
 #
-# Every 5 minutes a systemd timer (photo-frame-update.timer) runs this script.
+# Daily (04:00 local time) a systemd timer (photo-frame-update.timer) runs this script.
 # It shallow-clones origin/beta into a temp dir, compares the tracked files
 # against what is installed in $APP_DIR, and if anything changed it applies the
 # update behind three safety nets:

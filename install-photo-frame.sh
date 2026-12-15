@@ -157,10 +157,11 @@ if [[ "$BETA_MODE" -eq 1 ]]; then
     chown "$SERVER_USER:$SERVER_USER" "$ENV_FILE" 2>/dev/null || true
   fi
   # Beta frames keep themselves up to date: tools/update-beta.sh checks
-  # origin/beta every 5 minutes (photo-frame-update.timer, installed below) and
-  # applies new pushes behind a syntax gate + backup/rollback. This flag is the
-  # switch it looks for; delete it to stop auto-updating on this frame. A value
-  # already present (e.g. deliberately set to something else) is never touched.
+  # origin/beta once a day at 04:00 local time (photo-frame-update.timer,
+  # installed below) and applies new pushes behind a syntax gate + backup/
+  # rollback. This flag is the switch it looks for; delete it to stop
+  # auto-updating on this frame. A value already present (e.g. deliberately
+  # set to something else) is never touched.
   if ! grep -q '^AUTO_UPDATE=' "$ENV_FILE" 2>/dev/null; then
     printf 'AUTO_UPDATE=1\n' >> "$ENV_FILE"
     chown "$SERVER_USER:$SERVER_USER" "$ENV_FILE" 2>/dev/null || true
@@ -319,10 +320,10 @@ UPDATES
 
   cat > /etc/systemd/system/photo-frame-update.timer << UPDATERT
 [Unit]
-Description=Check for new photo-frame beta pushes every 5 minutes
+Description=Check for new photo-frame beta pushes once a day (04:00 local time)
 
 [Timer]
-OnCalendar=*:0/5
+OnCalendar=*-*-* 04:00:00
 
 [Install]
 WantedBy=timers.target
