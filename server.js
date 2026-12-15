@@ -1015,7 +1015,17 @@ app.post('/api/account/password', (req, res) => {
     // "Authentication token manipulation error" when pam_pwquality retries and
     // swallows the retyped line. chpasswd takes user:password on stdin with no
     // prompt desync — verified to really change /etc/shadow (hash-checked).
-    execFileSync('sudo', ['-n', '/usr/bin/chpasswd'], { input: user + ':' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
+    // Its location varies by distro (/usr/bin vs /usr/sbin) — resolve at runtime.
+    let chpasswd = null;
+    for (const c of ['/usr/bin/chpasswd', '/usr/sbin/chpasswd']) { if (fs.existsSync(c)) { chpasswd = c; break; } }
+    if (chpasswd) {
+      execFileSync('sudo', ['-n', chpasswd], { input: user + ':' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
+    } else {
+      // No chpasswd on this image: openssl-generated yescrypt hash applied via
+      // `usermod -p` (coreutils+openssl are always present; skips PAM entirely).
+      const hash = execFileSync('openssl', ['passwd', '-6', pw]).toString().trim();
+      execFileSync('sudo', ['-n', '/usr/sbin/usermod', '-p', hash, user], { stdio: ['pipe', 'pipe', 'pipe'] });
+    }
   } catch (e) {
     const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
     return res.status(500).json({ ok: false, error: 'Could not set the account password (' + msg + '). Try a longer/stronger password, or over SSH run: sudo passwd ' + user });
