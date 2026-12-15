@@ -200,6 +200,17 @@ body[data-admin='1'] section.settings-card.do-not-touch {
 }
 
 /* admin-only dropdown in each section head */
+
+/* A "do not touch" section locks every control inside it; the designer's own
+   dropdown stays live — it's how the lock gets released. */
+section.settings-card.locked button,
+section.settings-card.locked input,
+section.settings-card.locked select:not(.designer-select),
+section.settings-card.locked textarea {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
 .designer-select {
   margin-left: 8px;
   font-size: 12px;

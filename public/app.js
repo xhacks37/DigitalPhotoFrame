@@ -788,6 +788,15 @@ function applyDesignMarks(marks) {
     const visual = marked || (document.body.dataset.beta === '1' ? 'do-not-touch' : '');
     section.classList.remove('working', 'in-progress', 'do-not-touch');
     if (visual) section.classList.add(visual);
+    // "Do not touch" locks the whole section: every control disabled, so a red
+    // section can't be fiddled with by accident. The designer dropdown is the
+    // exception — it stays enabled because it's how a section gets unlocked.
+    const locked = visual === 'do-not-touch';
+    section.classList.toggle('locked', locked);
+    for (const el of section.querySelectorAll('button, input, select, textarea')) {
+      if (el.classList.contains('designer-select')) continue;
+      el.disabled = locked;
+    }
     const sel = head.querySelector('.designer-select');
     if (sel && sel.value !== marked) sel.value = marked; // resync after server load
   }
