@@ -182,10 +182,12 @@ main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; d
    Designer status marks — outside of the ENTIRE section: full-perimeter accent
    ring + same-color outer glow on the whole card. Beta builds (installer --beta,
    BETA_MODE=1 in .env) light every section up; unmarked sections default to red
-   "do not touch" until explicitly marked. ?admin=true previews marks on any frame. */
-section.settings-card.working     { --accent: #3fae6a; }
-section.settings-card.in-progress { --accent: #d9a41b; }
-section.settings-card.do-not-touch{ --accent: #cc4040; }
+   "do not touch" until explicitly marked. ?admin=true previews marks on any frame.
+   The color lives on a private --mark variable so it touches ONLY the section's
+   border and shadow — never buttons, text or inputs inside (those keep --accent). */
+section.settings-card.working     { --mark: #3fae6a; }
+section.settings-card.in-progress { --mark: #d9a41b; }
+section.settings-card.do-not-touch{ --mark: #cc4040; }
 
 body[data-beta='1'] section.settings-card.working,
 body[data-admin='1'] section.settings-card.working,
@@ -193,8 +195,8 @@ body[data-beta='1'] section.settings-card.in-progress,
 body[data-admin='1'] section.settings-card.in-progress,
 body[data-beta='1'] section.settings-card.do-not-touch,
 body[data-admin='1'] section.settings-card.do-not-touch {
-  border: 2px solid var(--accent);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 40%, transparent);
+  border: 2px solid var(--mark);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--mark) 40%, transparent);
 }
 
 /* admin-only dropdown in each section head */
