@@ -587,6 +587,7 @@ async function secSmbSet() {
 
 const $secWifiSetBtn = $('secWifiSetBtn');
 const $secSmbSetBtn = $('secSmbSetBtn');
+const $secAccSetBtn = $('secAccSetBtn');
 async function secAccSet() {
   const pw = ($('secAccPass').value || '').trim();
   const msg = $('secAccMsg'), btn = $('secAccSetBtn');
