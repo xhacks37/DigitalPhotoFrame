@@ -723,8 +723,8 @@ function renderTailscale(s) {
   if (!s || !s.available) {
     line.textContent = (s && s.error)
       ? 'Tailscale check failed: ' + s.error
-      : 'Tailscale is not installed on this frame yet — run the installer with --tailscale.';
-    btn.disabled = true;
+      : 'Tailscale is not set up on this frame yet — click to install it and sign in.';
+    btn.disabled = false; // server installs Tailscale on demand now
     tsAuthUrl = '';
     return;
   }
@@ -767,3 +767,55 @@ $('tsLoginBtn').addEventListener('click', () => {
 
 refreshTailscale();
 setInterval(refreshTailscale, 3000);
+
+// ---- designer status marks ---------------------------------------------------
+// ?admin=true adds a per-section dropdown (design annotations). Beta builds
+// (installer --beta) also render the colored marks; both gates set body data
+// attributes that style.css hangs the visuals on. Marks persist server-side via
+// /api/design-notes, keyed by each section head's data-section.
+const ADMIN_MODE = new URLSearchParams(location.search).get('admin') === 'true';
+if (ADMIN_MODE) document.body.dataset.admin = '1';
+
+const DESIGN_MARKS = [['', '\u2014'], ['working', 'Working'], ['in-progress', 'In progress'], ['do-not-touch', 'Do not touch']];
+
+function applyDesignMarks(marks) {
+  for (const head of document.querySelectorAll('.settings-head[data-section]')) {
+    const section = head.closest('section');
+    if (!section) continue;
+    const status = marks[head.dataset.section] || '';
+    section.classList.remove('working', 'in-progress', 'do-not-touch');
+    if (status) section.classList.add(status);
+    const sel = head.querySelector('.designer-select');
+    if (sel && sel.value !== status) sel.value = status; // resync after server load
+  }
+}
+
+(function initDesignerMarks() {
+  if (ADMIN_MODE) {
+    for (const head of document.querySelectorAll('.settings-head[data-section]')) {
+      const sel = document.createElement('select');
+      sel.className = 'designer-select';
+      sel.title = 'Designer status mark (shown on beta frames)';
+      for (const [value, label] of DESIGN_MARKS) {
+        const o = document.createElement('option');
+        o.value = value; o.textContent = label;
+        sel.appendChild(o);
+      }
+      sel.addEventListener('change', () => {
+        const marks = {};
+        for (const h of document.querySelectorAll('.settings-head[data-section]')) {
+          const s = h.querySelector('.designer-select');
+          if (s && s.value) marks[h.dataset.section] = s.value;
+        }
+        api('/api/design-notes', { method: 'POST', body: JSON.stringify(marks) })
+          .catch(() => toast('Could not save the section mark', true));
+      });
+      head.appendChild(sel);
+    }
+  }
+  // Marks must render on beta frames too, not only in admin preview.
+  api('/api/design-notes').then((m) => applyDesignMarks(m || {})).catch(() => {});
+})();
+
+// Beta flag comes from the server (installer --beta touches /opt/photo-frame/.beta)
+api('/api/config').then((c) => { if (c && c.beta) document.body.dataset.beta = '1'; }).catch(() => {});

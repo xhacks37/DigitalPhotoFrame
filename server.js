@@ -842,6 +842,38 @@ app.get('/api/hotspot', (req, res) => {
   res.json(hotspotScreen());
 });
 
+// -------------------------------------------------------------- designer marks
+// Beta frames (installer --beta -> .beta marker) render colored status marks on
+// the settings sections; ?admin=true previews them anywhere. Marks themselves
+// persist server-side so any device opening the panel sees the same annotations.
+app.get('/api/config', (req, res) => {
+  res.json({ beta: fs.existsSync(path.join(__dirname, '.beta')) });
+});
+
+const DESIGN_NOTES = path.join(__dirname, '.design-notes.json');
+const DESIGN_STATUSES = ['working', 'in-progress', 'do-not-touch'];
+
+app.get('/api/design-notes', (req, res) => {
+  try { res.json(JSON.parse(fs.readFileSync(DESIGN_NOTES, 'utf8')) || {}); }
+  catch (e) { res.json({}); }
+});
+
+// Full-map POST: keys are section ids from each .settings-head's data-section;
+// a missing/empty value clears that mark. Junk statuses are ignored.
+app.post('/api/design-notes', (req, res) => {
+  // Merge into what's stored: a section present with a valid status is marked,
+  // one present empty/absent-value is cleared, unknown keys ignored. Partial
+  // POSTs must never wipe marks other sections carry.
+  let notes = {};
+  try { notes = JSON.parse(fs.readFileSync(DESIGN_NOTES, 'utf8')) || {}; } catch (e) {}
+  for (const [section, status] of Object.entries(req.body || {})) {
+    if (typeof section === 'string' && typeof status === 'string' && DESIGN_STATUSES.includes(status)) notes[section] = status;
+    else if (status === undefined || status === null || status === '') delete notes[section];
+  }
+  try { fs.writeFileSync(DESIGN_NOTES, JSON.stringify(notes)); res.json({ ok: true }); }
+  catch (e) { res.status(500).json({ error: 'could not save design notes' }); }
+});
+
 // -------------------------------------------------------------- tailscale login QR
 // The settings UI shows a scannable QR of the Tailscale login link so a frame can
 // be signed into the tailnet from a phone — no auth key, no typing. `tailscale up`

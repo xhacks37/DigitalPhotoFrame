@@ -138,6 +138,14 @@ if [[ -z "$SHADOW_HASH" || "$SHADOW_HASH" =~ ^[!*] ]]; then
   chown "$SERVER_USER:$SERVER_USER" "$APP_DIR/.account-password-default" 2>/dev/null || true
 fi
 
+# Beta builds get the designer status marks (green/amber/red section accents);
+# plain installs stay clean. The Settings UI also previews them under ?admin=true
+# on any frame, beta or not.
+if [[ "$BETA_MODE" -eq 1 ]]; then
+  touch "$APP_DIR/.beta"
+  chown "$SERVER_USER:$SERVER_USER" "$APP_DIR/.beta" 2>/dev/null || true
+fi
+
 # ----------------------------------------------------- dependencies
 # Samba is deliberately not in this list: the photos share is only configured
 # when Samba is already installed (see item 8 above).
