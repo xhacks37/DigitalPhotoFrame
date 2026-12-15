@@ -51,11 +51,11 @@ Want a photo in more than one folder without making a second copy on the SSD? Pu
 folder whose name is a comma-separated list of its destinations, for example:
 
 ```
-photos/holidays/christmas/1991/craig,erin/photo.jpg
+photos/holidays/christmas/1993/craig,erin/photo.jpg
 ```
 
-Within a few seconds the frame hard-links `photo.jpg` into **both** `.../1991/craig/` and
-`.../1991/erin/` (created automatically if missing), removes the source copy from the
+Within a few seconds the frame hard-links `photo.jpg` into **both** `.../1993/craig/` and
+`.../1993/erin/` (created automatically if missing), removes the source copy from the
 `craig,erin` folder, and deletes that folder once it is empty. The photo exists exactly once
 on disk but appears in every tagged folder — selecting either one in the Folder filter plays it.
 
