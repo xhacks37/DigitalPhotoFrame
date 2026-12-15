@@ -1011,22 +1011,30 @@ app.post('/api/account/password', (req, res) => {
   }
   const user = os.userInfo().username;
   try {
-    execFileSync('sudo', ['-n', '/usr/bin/passwd', user], { input: pw + '\n' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
+    // chpasswd instead of interactive `passwd`: piped `passwd` can die with
+    // "Authentication token manipulation error" when pam_pwquality retries and
+    // swallows the retyped line. chpasswd takes user:password on stdin with no
+    // prompt desync — verified to really change /etc/shadow (hash-checked).
+    execFileSync('sudo', ['-n', '/usr/bin/chpasswd'], { input: user + ':' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
   } catch (e) {
     const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
-    return res.status(500).json({ ok: false, error: 'Could not set the account password (' + msg + '). Over SSH run: sudo passwd ' + user });
+    return res.status(500).json({ ok: false, error: 'Could not set the account password (' + msg + '). Try a longer/stronger password, or over SSH run: sudo passwd ' + user });
   }
   // If Samba is installed, give the share the same password too ("use the same
   // password"). A failed sync never blocks the account change that already worked.
   let smbSynced = false;
+  let smbErr = '';
   if (fs.existsSync('/usr/bin/smbpasswd') && fs.existsSync('/etc/samba/smb.conf')) {
     try {
       execFileSync('sudo', ['-n', '/usr/bin/smbpasswd', '-a', user], { input: pw + '\n' + pw + '\n', stdio: ['pipe', 'pipe', 'pipe'] });
       smbSynced = true;
       // Share is now in sync - drop its marker so its own modal doesn't nag.
       try { fs.rmSync(SMB_PASSWORD_MARKER, { force: true }); } catch (e) {}
-    } catch (e) { /* account already changed; report sync status without failing */ }
+    } catch (e) {
+      smbErr = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || 'smbpasswd failed';
+    }
   }
+  if (smbErr) return res.json({ ok: true, smbSynced: false, smbError: smbErr });
   res.json({ ok: true, smbSynced });
 });
 
