@@ -782,11 +782,13 @@ function applyDesignMarks(marks) {
   for (const head of document.querySelectorAll('.settings-head[data-section]')) {
     const section = head.closest('section');
     if (!section) continue;
-    const status = marks[head.dataset.section] || '';
+    const marked = marks[head.dataset.section] || '';
+    // Beta frames color every section: unmarked ones default to green "working".
+    const visual = marked || (document.body.dataset.beta === '1' ? 'working' : '');
     section.classList.remove('working', 'in-progress', 'do-not-touch');
-    if (status) section.classList.add(status);
+    if (visual) section.classList.add(visual);
     const sel = head.querySelector('.designer-select');
-    if (sel && sel.value !== status) sel.value = status; // resync after server load
+    if (sel && sel.value !== marked) sel.value = marked; // resync after server load
   }
 }
 
@@ -813,9 +815,11 @@ function applyDesignMarks(marks) {
       head.appendChild(sel);
     }
   }
-  // Marks must render on beta frames too, not only in admin preview.
-  api('/api/design-notes').then((m) => applyDesignMarks(m || {})).catch(() => {});
+  // Load marks + beta flag together: on beta frames every section shows its
+  // status color; admin preview shows only explicitly marked sections.
+  Promise.all([api('/api/config').catch(() => null), api('/api/design-notes').catch(() => null)])
+    .then(([c, m]) => {
+      if (c && c.beta) document.body.dataset.beta = '1';
+      applyDesignMarks(m || {});
+    }).catch(() => {});
 })();
-
-// Beta flag comes from the server (installer --beta touches /opt/photo-frame/.beta)
-api('/api/config').then((c) => { if (c && c.beta) document.body.dataset.beta = '1'; }).catch(() => {});
