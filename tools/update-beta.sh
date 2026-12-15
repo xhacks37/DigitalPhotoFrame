@@ -167,7 +167,13 @@ copy_rc=0
 if command -v rsync >/dev/null 2>&1; then
   # --checksum, not mtime+size: an edit that keeps the byte count (e.g. "v1" ->
   # "v2") would otherwise look like "already in sync" and get skipped silently.
-  copy_rc=0; rsync -a --checksum "${EXCLUDES[@]}" -- "$TMP/repo/" "$APP_DIR/" || copy_rc=$?
+  # --no-owner/--no-group: the updater runs unprivileged ($SERVER_USER); asking
+  # rsync to preserve ownership on files it cannot chown fails with EPERM, and
+  # rsync counts that as a partial transfer (rc 23) — every update would then
+  # roll itself back. Ownership is normalized at install time instead.
+  copy_rc=0; rsync -a --checksum --no-owner --no-group "${EXCLUDES[@]}" -- "$TMP/repo/" "$APP_DIR/" || copy_rc=$?
+  # Entry points must stay executable (the tar fallback does this too).
+  chmod +x "$APP_DIR/tools/update-beta.sh" "$APP_DIR/install-photo-frame.sh" 2>/dev/null || true
 else
   copy_rc=0; copy_into || copy_rc=$?
 fi
