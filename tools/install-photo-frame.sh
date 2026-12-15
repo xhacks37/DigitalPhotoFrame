@@ -45,9 +45,10 @@
 #      so nothing can interrupt the slideshow; the frame is administered
 #      remotely through the config UI / SSH. Pass --beta to skip this —
 #      local input stays fully working for beta testing. Pass --tailscale to
-#      additionally install Tailscale and bring it up on every boot, so the frame
-#      stays reachable from anywhere over your tailnet (set TAILSCALE_AUTHKEY to
-#      log in automatically instead of clicking an auth URL once).
+#      additionally install Tailscale and enable it at boot, so the daemon is
+#      ready when you sign the frame into your tailnet from the Settings UI
+#      (no login step here — signing in is on-demand now).
+
 #
 # Optional env overrides:
 #   SERVER_USER  user running the config server (default: dpf)
@@ -57,8 +58,8 @@
 #   SMB_USER     Samba user for the photos share  (default: SERVER_USER)
 #   SMB_PASSWORD Samba share password             (default: ChangeMe, synced to the account password; preset to override)
 #   SMB_SHARE    Samba share name                 (default: photos)
-#   TAILSCALE_AUTHKEY  Auth key for --tailscale: with it set, the install logs
-#                        in automatically; without it, print the auth URL once.
+
+
 #   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
 #   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
 #
@@ -581,11 +582,11 @@ Notes:
 EOF
 
 # ----------------------------------------------------- tailscale (LAST step)
-# Deliberately at the very end: `tailscale up` without TAILSCALE_AUTHKEY can wait
-# indefinitely for a login approval, and when it used to sit mid-install it blocked
-# clone/npm/service/kiosk setup behind it. Everything else now finishes first, so
-# the frame is usable even while tailnet login is still pending. Idempotent: on a
-# machine that already has Tailscale this just refreshes service state.
+# Installs the package + enables tailscaled at boot only. No `tailscale up` here:
+# a login approval can wait indefinitely, and signing in is on-demand from the
+# Settings UI (/api/tailscale/login), which can also install Tailscale itself.
+# Idempotent: on a machine that already has Tailscale this just refreshes state.
+
 if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
   if ! command -v tailscale >/dev/null 2>&1; then
     LOG "Installing Tailscale (--tailscale)…"
@@ -600,30 +601,9 @@ if [[ "$TAILSCALE_MODE" -eq 1 ]]; then
     LOG "Tailscale already installed — skipping package step"
   fi
 
-  # Bring it up on every boot and make sure the daemon is running now.
+  # Daemon up at boot; `tailscale up` itself belongs to the Settings UI login flow.
   systemctl enable tailscaled >/dev/null 2>&1 || WARN "could not 'systemctl enable tailscaled' — run it manually"
   systemctl start tailscaled >/dev/null 2>&1 || true
-
-  TS_LOG="$(mktemp -t pf-tailscale-up.XXXXXX)"
-  if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
-    # Preset auth key: connect automatically. Bounded with timeout so a bad key or
-    # dead network still exits instead of hanging the install.
-    timeout 60s tailscale up --authkey="$TAILSCALE_AUTHKEY" >"$TS_LOG" 2>&1 \
-      && LOG "Connected to the tailnet via TAILSCALE_AUTHKEY" \
-      || WARN "tailscale up with TAILSCALE_AUTHKEY failed — check 'tailscale status'"
-  else
-    # No auth key: print the login URL but never wait on it. A pending approval
-    # stays valid server-side, so approving the URL later still logs the frame in;
-    # `tailscale up` run again later (or a re-flash) refreshes the link.
-    timeout 45s tailscale up >"$TS_LOG" 2>&1 || true
-    if grep -q 'login\.tailscale\.com' "$TS_LOG"; then
-      grep -E 'login\.tailscale\.com' "$TS_LOG" | head -1 || true
-      WARN "Tailscale is waiting for login — open the auth URL above on any device (link stays valid)"
-    else
-      tail -2 "$TS_LOG" 2>/dev/null || true
-    fi
-  fi
-  rm -f "$TS_LOG"
 
   # Let Tailscale through an active firewall (UDP 41641 is its default port).
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then

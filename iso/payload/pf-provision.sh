@@ -79,8 +79,9 @@ done
 #        the Settings UI from a phone/laptop on first boot; as soon as network
 #        exists this unit clones and runs install-photo-frame.sh --beta
 #        (--beta keeps local input enabled for testing and adds Samba). The ISO
-#        no longer passes --tailscale; add it manually on a frame if wanted:
-#        sudo apt-get install curl && curl -fsSL https://tailscale.com/install.sh | sh ---
+#        no longer passes --tailscale; Tailscale can be installed and signed
+#        into your tailnet entirely from the frame's Settings UI (no manual steps).
+ ---
 cat >/usr/local/sbin/photo-frame-auto-install.sh <<'AUTOSH'
 #!/bin/bash
 # Photo Frame auto-install wrapper: loops run-installer.sh until success.

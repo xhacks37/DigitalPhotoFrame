@@ -909,8 +909,23 @@ app.get('/api/tailscale/status', (req, res) => {
 });
 
 app.post('/api/tailscale/login', (req, res) => {
-  const s = tailscaleState();
-  if (!s.available) return res.status(503).json({ error: 'tailscale is not installed on this frame — run the installer with --tailscale first' });
+  let s = tailscaleState();
+  if (!s.available) {
+    // The UI asked and the binary is missing (installer --tailscale was skipped):
+    // install it now instead of sending Rhea back to a terminal. Bounded so a dead
+    // network fails fast rather than hanging the request.
+    try {
+      execFileSync('sudo', ['-n', 'bash', '-c',
+        "timeout 90s bash -c 'curl -fsSL https://tailscale.com/install.sh | sh || apt-get install -y tailscale'"],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+    } catch (e) {
+      return res.status(503).json({ error: 'could not install Tailscale on this frame: ' + String(e.message || e).slice(0, 160) });
+    }
+    // Daemon ready at boot and running now, so `tailscale up` can reach it.
+    try { execFileSync('sudo', ['-n', 'systemctl', 'enable', '--now', 'tailscaled'], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {}
+    s = tailscaleState();
+    if (!s.available) return res.status(503).json({ error: 'tailscale is still not available on this frame after install' });
+  }
   if (s.logged_in) return res.json({ ok: true, logged_in: true });
   res.json({ ok: true, started: startTailscaleLogin() });
 });

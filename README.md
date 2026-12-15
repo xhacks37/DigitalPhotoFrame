@@ -101,8 +101,9 @@ sudo bash install-photo-frame.sh v1.2.0   # or any branch/tag (REPO_URL/REPO_REF
 ```
 
 Flags: `--beta` keeps local input enabled for testing; `--tailscale` installs
-Tailscale and brings it up on every boot (`TAILSCALE_AUTHKEY=...` to log in
-automatically instead of clicking an auth URL once).
+Tailscale and enables it at boot (no login — signing in happens on demand from the
+Settings UI, which can also install Tailscale itself if the flag was skipped).
+
 
 The installer:
 
