@@ -128,6 +128,15 @@ for u in "$SERVER_USER" "$KIOSK_USER"; do
   fi
 done
 
+# Account password default flag: if $SERVER_USER's shadow password is unset or
+# locked, mark it so the config UI forces a real one through POST /api/account/password.
+# The server deletes this marker on the first successful change (no hash comparison).
+SHADOW_HASH="$(getent shadow "$SERVER_USER" 2>/dev/null | cut -d: -f2)"
+if [[ -z "$SHADOW_HASH" || "$SHADOW_HASH" =~ ^[!*] ]]; then
+  touch "$APP_DIR/.account-password-default"
+  chown "$SERVER_USER:$SERVER_USER" "$APP_DIR/.account-password-default" 2>/dev/null || true
+fi
+
 # ----------------------------------------------------- dependencies
 # Samba is deliberately not in this list: the photos share is only configured
 # when Samba is already installed (see item 8 above).

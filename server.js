@@ -980,25 +980,15 @@ app.post('/api/smb/password', (req, res) => {
 // also re-syncs the Samba share password when a share is installed, so both
 // secrets stay in lockstep. Needs root's passwd/smbpasswd - the installer granted
 // passwordless sudo via /etc/sudoers.d/50-photo-frame-wifi (see install script).
-const ACCOUNT_DEFAULT_HASH = (() => {
-  try { return execFileSync('openssl', ['-6', 'ChangeMe'], { encoding: 'utf8' }).trim().split('\n').pop(); } catch (e) { return null; }
-})();
+// Account default flag: marker file, same pattern as the Samba one. The installer
+// creates .account-password-default only when $SERVER_USER's shadow password is
+// unset/locked; a successful POST /api/account/password removes it (below).
+// (The old check hashed "ChangeMe" via `openssl -6` — missing the `passwd`
+// subcommand, so it always threw to a null hash and failed closed to
+// "default: true" forever; that is why this modal could never close.)
+const ACCOUNT_MARKER = path.join(__dirname, '.account-password-default');
 
-let accountDefaultCache = { at: 0, val: true };
-
-function accountIsDefault() {
-  const now = Date.now();
-  if (now - accountDefaultCache.at < 15000) return accountDefaultCache.val;
-  let def = true; // can't verify -> fail closed and keep forcing the change
-  try {
-    const shadow = execFileSync('sudo', ['-n', 'getent', 'shadow', os.userInfo().username],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const hash = (shadow.split('\n')[0] || '').split(':')[1];
-    def = ACCOUNT_DEFAULT_HASH ? !!(hash && hash === ACCOUNT_DEFAULT_HASH) : true;
-  } catch (e) { /* no sudoers rule or shadow unreadable: fail closed */ }
-  accountDefaultCache = { at: now, val: def };
-  return def;
-}
+function accountIsDefault() { return fs.existsSync(ACCOUNT_MARKER); }
 
 app.get('/api/account/password-status', (req, res) => {
   res.json({ default: accountIsDefault(), user: os.userInfo().username });
@@ -1042,6 +1032,8 @@ app.post('/api/account/password', (req, res) => {
     const msg = String(e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/)[0] || e.message;
     return res.status(500).json({ ok: false, error: 'Could not set the account password (' + msg + '). Try a longer/stronger password, or over SSH run: sudo passwd ' + user });
   }
+  // Account password landed: drop the default flag so the forced panel closes.
+  try { fs.rmSync(ACCOUNT_MARKER, { force: true }); } catch (e) {}
   // If Samba is installed, give the share the same password too ("use the same
   // password"). A failed sync never blocks the account change that already worked.
   let smbSynced = false;
