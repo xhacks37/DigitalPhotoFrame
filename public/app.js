@@ -808,9 +808,13 @@ function applyDesignMarks(marks) {
         const marks = {};
         for (const h of document.querySelectorAll('.settings-head[data-section]')) {
           const s = h.querySelector('.designer-select');
-          if (s && s.value) marks[h.dataset.section] = s.value;
+          // Empty values are sent too — the server clears a section when it
+          // sees one, so "—" has to actually unmark.
+          if (s) marks[h.dataset.section] = s.value;
         }
         api('/api/design-notes' + (ADMIN_MODE ? '?admin=true' : ''), { method: 'POST', body: JSON.stringify(marks) })
+          // Repaint the instant the save lands — no page refresh needed.
+          .then(() => applyDesignMarks(marks))
           .catch(() => toast('Could not save the section mark', true));
       });
       head.appendChild(sel);
