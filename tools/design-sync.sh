@@ -12,7 +12,8 @@
 # Usage: design-sync.sh [ssh-identity-file]   (default ~/.ssh/gitkey)
 set -u
 
-REPO_URL="https://github.com/xhacks37/Frame.git"
+# SSH URL (not https) so GIT_SSH_COMMAND below actually applies to clone AND push.
+REPO_URL="git@github.com:xhacks37/Frame.git"
 BRANCH="beta"
 FILE="design-notes.json"
 SYNC_DIR="${DESIGN_SYNC_DIR:-$HOME/.design-notes-sync}"
