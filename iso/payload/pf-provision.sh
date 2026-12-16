@@ -185,7 +185,7 @@ fi
 # script in a loop and only stops retrying once it exits 0.
 STATUS=0
 OFFLINE=/usr/local/sbin/photo-frame-offline-install.sh
-URL=https://raw.githubusercontent.com/xhacks37/DigitalPhotoFrame/main/install-photo-frame.sh
+URL=https://raw.githubusercontent.com/xhacks37/Frame/main/install-photo-frame.sh
 OUT=/tmp/pf-install.sh
 rm -f "$OUT"
 # Offline first: syntax-check the bundled copy before trusting it.

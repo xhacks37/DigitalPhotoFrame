@@ -60,7 +60,7 @@
 #   SMB_SHARE    Samba share name                 (default: photos)
 
 
-#   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/DigitalPhotoFrame.git)
+#   REPO_URL     Git repository to clone          (default: https://github.com/xhacks37/Frame.git)
 #   REPO_REF     Branch or tag to install         (default: main; the first argument wins)
 #
 # The script re-execs through sudo if needed; it exits with a clear error
@@ -69,7 +69,7 @@
 set -euo pipefail
 
 APP_DIR=/opt/photo-frame
-REPO_URL="${REPO_URL:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
+REPO_URL="${REPO_URL:-https://github.com/xhacks37/Frame.git}"
 REPO_REF="${REPO_REF:-main}"
 
 # Argument parsing: --beta (anywhere) installs from the beta branch and keeps
