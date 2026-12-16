@@ -30,7 +30,7 @@ set -u
 set -o pipefail
 
 APP_DIR="${UPDATE_APP_DIR:-/opt/photo-frame}"
-ORIGIN="${UPDATE_ORIGIN:-https://github.com/xhacks37/DigitalPhotoFrame.git}"
+ORIGIN="${UPDATE_ORIGIN:-https://github.com/xhacks37/Frame.git}"
 BRANCH="${UPDATE_BRANCH:-beta}"
 UNIT="photo-frame.service"
 STATE="$APP_DIR/.update-state"          # last successfully applied sha

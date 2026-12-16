@@ -200,6 +200,6 @@ Left in place on purpose:
     /etc/samba/smb.conf.bak-uninstall
 
 To put the frame back:
-  git clone https://github.com/xhacks37/DigitalPhotoFrame.git && cd DigitalPhotoFrame
+  git clone https://github.com/xhacks37/Frame.git && cd Frame
   sudo bash install-photo-frame.sh    # photos/ is preserved automatically
 EOF
