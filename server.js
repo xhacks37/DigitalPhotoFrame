@@ -861,35 +861,57 @@ app.get('/api/config', (req, res) => {
 
 // Marks live in a versioned, repo-tracked design-notes.json at the app root so
 // the whole team shares one source of truth; the master frame's 5-minute sync
-// cron (tools/design-sync.sh) pushes panel edits back to GitHub. One-time
-// migration: if the new file is absent but the legacy per-frame dotfile exists,
-// seed from it so no designer marks are lost when a frame updates in place.
+// cron (tools/design-sync.sh) pushes panel edits back to GitHub. Frames with no
+// local copy read the canonical GitHub version straight from raw.githubusercontent
+// (read-only, cached in memory — nothing is ever written to disk for them); a
+// local copy is created only when this frame makes a manual (admin) change.
 const DESIGN_NOTES = path.join(__dirname, 'design-notes.json');
-const LEGACY_DESIGN_NOTES = path.join(__dirname, '.design-notes.json');
-if (!fs.existsSync(DESIGN_NOTES) && fs.existsSync(LEGACY_DESIGN_NOTES)) {
+const GH_DESIGN_NOTES_URL = 'https://raw.githubusercontent.com/xhacks37/Frame/beta/design-notes.json';
+const GH_CACHE_MS = 60_000;
+let ghCache = { at: 0, data: null };
+
+// Canonical marks from GitHub for frames without a local copy. Cached (including
+// failures) so an offline frame doesn't hammer raw.githubusercontent per request.
+async function githubDesignNotes() {
+  if (Date.now() - ghCache.at < GH_CACHE_MS && ghCache.data !== null) return ghCache.data;
   try {
-    const legacy = JSON.parse(fs.readFileSync(LEGACY_DESIGN_NOTES, 'utf8')) || {};
-    fs.writeFileSync(DESIGN_NOTES, JSON.stringify(legacy));
-    console.log('[design-notes] seeded from legacy .design-notes.json');
-  } catch (e) { console.error('[design-notes] legacy seed failed:', e.message); }
+    const r = await fetch(GH_DESIGN_NOTES_URL, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    ghCache = { at: Date.now(), data: JSON.parse(await r.text()) || {} };
+  } catch (e) {
+    console.warn('[design-notes] GitHub fallback failed, serving empty marks:', e.message);
+    ghCache = { at: Date.now(), data: {} };
+  }
+  return ghCache.data;
 }
+
 const DESIGN_STATUSES = ['working', 'in-progress', 'do-not-touch'];
 
-app.get('/api/design-notes', (req, res) => {
+app.get('/api/design-notes', async (req, res) => {
   try { res.json(JSON.parse(fs.readFileSync(DESIGN_NOTES, 'utf8')) || {}); }
-  catch (e) { res.json({}); }
+  catch (e) { // no local copy on this frame -> read-only GitHub version
+    const fromGithub = await githubDesignNotes();
+    res.json(fromGithub || {});
+  }
 });
 
 // Changes are admin-only: the UI only offers the dropdowns under ?admin=true,
 // but the server enforces it too so nothing can mutate marks without it.
-app.post('/api/design-notes', (req, res) => {
+app.post('/api/design-notes', async (req, res) => {
   if (String(req.query.admin || '').toLowerCase() !== 'true')
     return res.status(403).json({ error: 'admin=true required to change design marks' });
   // Merge into what's stored: a section present with a valid status is marked,
   // one present empty/absent-value is cleared, unknown keys ignored. Partial
-  // POSTs must never wipe marks other sections carry.
+  // POSTs must never wipe marks other sections carry. Without a local copy the
+  // edit starts from GitHub's version; writing it creates this frame's local copy.
   let notes = {};
-  try { notes = JSON.parse(fs.readFileSync(DESIGN_NOTES, 'utf8')) || {}; } catch (e) {}
+  if (fs.existsSync(DESIGN_NOTES)) {
+    try { notes = JSON.parse(fs.readFileSync(DESIGN_NOTES, 'utf8')) || {}; } catch (e) {}
+  } else {
+    const g = await githubDesignNotes();
+    notes = Object.assign({}, g);
+    console.log('[design-notes] manual change: created local copy from GitHub version');
+  }
   for (const [section, status] of Object.entries(req.body || {})) {
     if (typeof section === 'string' && typeof status === 'string' && DESIGN_STATUSES.includes(status)) notes[section] = status;
     else if (status === undefined || status === null || status === '') delete notes[section];

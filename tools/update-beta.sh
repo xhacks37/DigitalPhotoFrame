@@ -91,7 +91,7 @@ EXCLUDES=(--exclude '/.git' --exclude '/node_modules' --exclude '/photos'
           --exclude '/displays.json' --exclude '/albums.json'
           --exclude '/backup-*' --exclude '/frame.log' --exclude '/test'
           --exclude '/.env' --exclude '/.beta' --exclude '/.design-notes.json'
-          --exclude '/design-notes.json'  # per-frame local copy; seeded only when absent
+          --exclude '/design-notes.json'  # per-frame local copy; created only by manual changes, never by updates
           --exclude '/.account-password-default' --exclude '/.updates'
           --exclude '/.update-state' --exclude '/.update-fail')
 
@@ -190,13 +190,9 @@ $(date +%s)" > "$FAIL_FILE"
 fi
 log "files copied"
 
-# design-notes.json is a per-frame local copy: updates never clobber an existing
-# one, but a frame that has never had it gets the GitHub version seeded in.
-# Other frames' panel edits stay on their own machine — only MomsFrame pushes them back.
-if [ ! -f "$APP_DIR/design-notes.json" ] && [ -f "$TMP/repo/design-notes.json" ]; then
-  cp -f "$TMP/repo/design-notes.json" "$APP_DIR/design-notes.json"
-  log "seeded design-notes.json from GitHub (no local copy existed)"
-fi
+# design-notes.json is a per-frame local copy: updates never create or overwrite
+# it. Frames without one read the GitHub version live (server.js fallback); a
+# local copy appears only when someone makes a manual admin change on this frame.
 
 # npm only when the dependency manifest changed (checked before the copy)
 if [[ "$deps_changed" == "1" ]]; then
