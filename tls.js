@@ -31,8 +31,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { DATA_DIR } = require('./paths');
 
-const CERT_DIR = path.join(__dirname, 'certs');
+const CERT_DIR = path.join(DATA_DIR, 'certs');
 const CA_KEY_FILE = path.join(CERT_DIR, 'ca.key');
 const CA_CERT_FILE = path.join(CERT_DIR, 'ca.crt');
 const CRT_FILE = path.join(CERT_DIR, 'server.crt');
@@ -40,7 +41,7 @@ const KEY_FILE = path.join(CERT_DIR, 'server.key');
 
 function wifiIp() {
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'wifi.json'), 'utf8'));
+    const cfg = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'wifi.json'), 'utf8'));
     if (typeof cfg.ip === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(cfg.ip)) return cfg.ip;
   } catch { /* no or malformed wifi.json */ }
   return '192.168.42.1'; // same default as wifi.js

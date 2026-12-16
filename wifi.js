@@ -51,7 +51,7 @@ function panelUrl(ip) {
   return port === 443 ? `https://${ip}/` : `https://${ip}:${port}/`;
 }
 
-const APP_DIR = __dirname;
+const APP_DIR = require('./paths').DATA_DIR; // packaged binary: data next to the executable
 const WIFI_FILE = path.join(APP_DIR, 'wifi.json');
 const HOTSPOT_CON_NAME = 'PhotoFrame-AP'; // stable NetworkManager connection name for the AP
 const DEFAULT_WIFI = {

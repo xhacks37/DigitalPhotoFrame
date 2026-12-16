@@ -33,7 +33,11 @@ const wifi = require('./wifi');
 // several tag folders without duplicate copies. See taglinker.js + README.
 const tagLinker = require('./taglinker');
 const { UsbWatcher } = require('./usb-watcher');
-const APP_DIR = __dirname;
+const { DATA_DIR } = require('./paths');
+const APP_DIR = DATA_DIR; // normal run: repo root; packaged binary: next to the executable
+// public/ ships inside the bundle (pkg snapshot) — static assets must resolve
+// from __dirname so a packaged binary serves them; all writable state lives under APP_DIR.
+const PUBLIC_DIR = __dirname;
 const PHOTOS_DIR = path.join(APP_DIR, 'photos');
 const CURRENT_FILE = path.join(APP_DIR, 'current.json');
 const SETTINGS_FILE = path.join(APP_DIR, 'settings.json');
@@ -50,7 +54,7 @@ app.use(express.json());
 // Settings UI assets (HTML/JS/CSS) must never be cached by the browser:
 // stale app.js silently broke the power buttons on a frame. Photos are
 // served separately with proper caching further down.
-app.use(express.static(path.join(APP_DIR, 'public'), { maxAge: 0, etag: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-store') }));
+app.use(express.static(path.join(PUBLIC_DIR, 'public'), { maxAge: 0, etag: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-store') }));
 
 // Journal visibility for every mutating API call: logs method + path so stale
 // pages, near-miss URLs and drops are all visible after the fact. GET/HEAD are
@@ -850,13 +854,13 @@ app.get('/api/hotspot', (req, res) => {
 // it); the legacy .beta marker file still counts so older installs behave alike.
 function envBeta() {
   try {
-    const raw = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+    const raw = fs.readFileSync(path.join(APP_DIR, '.env'), 'utf8');
     return /(^|\n)\s*BETA_MODE\s*=\s*(1|true|yes)\b/i.test(raw);
   } catch (e) { return false; }
 }
 
 app.get('/api/config', (req, res) => {
-  res.json({ beta: envBeta() || fs.existsSync(path.join(__dirname, '.beta')) });
+  res.json({ beta: envBeta() || fs.existsSync(path.join(APP_DIR, '.beta')) });
 });
 
 // Marks live in a versioned, repo-tracked design-notes.json at the app root so
@@ -865,7 +869,7 @@ app.get('/api/config', (req, res) => {
 // local copy read the canonical GitHub version straight from raw.githubusercontent
 // (read-only, cached in memory — nothing is ever written to disk for them); a
 // local copy is created only when this frame makes a manual (admin) change.
-const DESIGN_NOTES = path.join(__dirname, 'design-notes.json');
+const DESIGN_NOTES = path.join(APP_DIR, 'design-notes.json');
 const GH_DESIGN_NOTES_URL = 'https://raw.githubusercontent.com/xhacks37/Frame/beta/design-notes.json';
 const GH_CACHE_MS = 60_000;
 let ghCache = { at: 0, data: null };
@@ -1033,7 +1037,7 @@ app.put('/api/wifi/hotspot', (req, res) => {
 // UI shows a forced-update prompt and this endpoint actually changes it.
 // Changing needs root's smbpasswd — the installer granted that command
 // passwordless via /etc/sudoers.d/50-photo-frame-wifi (see install script).
-const SMB_PASSWORD_MARKER = path.join(__dirname, '.smb-password-default');
+const SMB_PASSWORD_MARKER = path.join(APP_DIR, '.smb-password-default');
 
 app.get('/api/smb/password-status', (req, res) => {
   res.json({ default: fs.existsSync(SMB_PASSWORD_MARKER), user: os.userInfo().username });
@@ -1079,7 +1083,7 @@ app.post('/api/smb/password', (req, res) => {
 // (The old check hashed "ChangeMe" via `openssl -6` — missing the `passwd`
 // subcommand, so it always threw to a null hash and failed closed to
 // "default: true" forever; that is why this modal could never close.)
-const ACCOUNT_MARKER = path.join(__dirname, '.account-password-default');
+const ACCOUNT_MARKER = path.join(APP_DIR, '.account-password-default');
 
 function accountIsDefault() { return fs.existsSync(ACCOUNT_MARKER); }
 
@@ -1292,7 +1296,7 @@ io.on('connection', (socket) => {
 });
 
 const scheme = tlsCreds ? 'https' : 'http';
-if (fs.existsSync(path.join(__dirname, '.smb-password-default'))) {
+if (fs.existsSync(path.join(APP_DIR, '.smb-password-default'))) {
   console.warn('WARNING: Samba share password is still the install default ("ChangeMe") — change it in the config UI.');
 }
 
