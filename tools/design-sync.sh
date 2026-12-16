@@ -29,13 +29,11 @@ fail() { log "ERROR: $*"; exit 1; }
 GIT_SSH_COMMAND="ssh -i $GIT_IDENTITY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 export GIT_SSH_COMMAND
 
-# --- ensure a sparse checkout containing just the one file -------------------
+# --- shallow clone of beta (depth 1 = latest tree only; repo is small) --------
 if [ ! -d "$SYNC_DIR/.git" ]; then
   rm -rf "$SYNC_DIR"; mkdir -p "$SYNC_DIR"
   git clone --quiet --depth 1 --branch "$BRANCH" "$REPO_URL" "$SYNC_DIR" \
     || fail "clone failed (network, or ssh identity is not authorized for this repo)"
-  git -C "$SYNC_DIR" sparse-checkout init --cone
-  git -C "$SYNC_DIR" sparse-checkout set "$FILE"
 fi
 git -C "$SYNC_DIR" config user.name "Photo Frame Design Sync"
 git -C "$SYNC_DIR" config user.email "design-sync@photoframe.local"
