@@ -1188,6 +1188,22 @@ function broadcastLibrary() {
   io.emit('library', currentLibrary());
 }
 
+// Keep connected displays honest about plain filesystem changes: USB import,
+// tag-drop moves and API calls all broadcast explicitly, but a file dropped
+// straight into the share root — or one deleted there — fires nothing. Compare
+// the library signature every 5s (one readdir+stat pass, already done by every
+// /api/photos call) and emit only when something actually changed.
+let lastLibrarySig = '';
+setInterval(() => {
+  if (!io) return;
+  const lib = currentLibrary();
+  const sig = lib.photos.map((p) => p.id + ':' + p.createdAt).join('|');
+  if (sig !== lastLibrarySig) {
+    lastLibrarySig = sig;
+    io.emit('library', lib);
+  }
+}, 5000).unref();
+
 // -------------------------------------------------------------- serve
 // HTTPS with the self-signed cert when available; plain HTTP otherwise.
 // See tls.js for certificate generation and WIFI.md/README for trust notes.

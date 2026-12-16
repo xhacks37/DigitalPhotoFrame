@@ -38,6 +38,9 @@
   .hs-sub { font-size: clamp(16px, 3.7vmin, 32px); margin: 2.4vmin auto 0; letter-spacing: .6px; }
   .hs-url { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: clamp(18px, 4.2vmin, 36px); margin: 1.8vmin auto 0; word-break: break-all; color: #ffb347; }
   .hs-note { font-size: clamp(13px, 2.9vmin, 23px); color: #b9c1cf; margin: 2.6vmin auto 0; max-width: 62ch; line-height: 1.45; }
+  /* Empty-library overlay: shown while the photo library has no photos at all */
+  #noPhotosOverlay { position: fixed; inset: 0; z-index: 4; background: #000; display: flex; align-items: center; justify-content: center; text-align: center; color: #e8edf5; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #noPhotosOverlay[hidden] { display: none; }
   @media (prefers-reduced-motion: reduce) { #stage, #stage img { transition: none !important; } }
 </style>
 </head>
@@ -53,6 +56,14 @@
     <p class="hs-sub" id="hsSub"></p>
     <p class="hs-url" id="hsUrl" hidden></p>
     <p class="hs-note" id="hsNote"></p>
+  </div>
+</div>
+<div id="noPhotosOverlay" hidden aria-label="No photos yet — import guide">
+  <div class="hs-panel">
+    <h1>No photos on this frame yet</h1>
+    <img id="npQr" alt="QR code linking to the photo import guide" />
+    <p class="hs-sub">Get photos onto the frame</p>
+    <p class="hs-note">Scan with your phone for the step-by-step import guide — or drop files in directly: a USB stick whose top-level folder is named pics, or over the network into the frame's photos share.</p>
   </div>
 </div>
 <script src="/socket.io/socket.io.js"></script>
@@ -115,6 +126,7 @@
   function render() {
     var rot = state && typeof state.rotation === 'number' ? state.rotation : (settings ? settings.rotation || 0 : 0);
     applyRotation(rot);
+    updateEmpty();
 
     if (!state || state.stale) {
       var cur = currentPhoto();
@@ -150,6 +162,8 @@
     photos = lib.photos || [];
     currentId = lib.currentId || null;
     settings = lib.settings || null;
+    libSeen = true;
+    updateEmpty();
     render();
   }
 
@@ -198,6 +212,25 @@
 
   function qrSrc(text) { return '/api/qr?text=' + encodeURIComponent(text); }
 
+  // ---- Empty-library overlay -------------------------------------------------
+  // While the library is empty, show a full-screen import guide with the same QR
+  // as the README. Guarded by libSeen so a fresh page never flashes it before the
+  // first library event arrives; the fallback hotspot always takes priority.
+  var IMPORT_GUIDE_URL = 'https://github.com/xhacks37/Frame/blob/main/PHOTO-IMPORTS.md';
+  var npOverlay = document.getElementById('noPhotosOverlay');
+  var npQr = document.getElementById('npQr');
+  var libSeen = false;
+  var hotspotActive = false;
+
+  function updateEmpty() {
+    if (libSeen && photos.length === 0 && !hotspotActive) {
+      if (npOverlay.hidden) npOverlay.hidden = false;
+      if (npQr.src.indexOf(IMPORT_GUIDE_URL) === -1) npQr.src = qrSrc(IMPORT_GUIDE_URL);
+    } else {
+      npOverlay.hidden = true;
+    }
+  }
+
   // "WIFI:" join string understood by Android/iOS/Windows camera scanners.
   function wifiJoinText(ssid, pass) {
     if (pass) return 'WIFI:T:WPA2;S:' + ssid + ';P:' + pass + ';;';
@@ -205,7 +238,8 @@
   }
 
   function applyHotspot(h) {
-    if (!h || !h.active) { hsOverlay.hidden = true; return; }
+    hotspotActive = !!(h && h.active);
+    if (!hotspotActive) { hsOverlay.hidden = true; updateEmpty(); return; }
     hsOverlay.hidden = false;
     var joined = typeof h.clients === 'number' && h.clients >= 1;
     if (joined && h.url) {
@@ -227,6 +261,7 @@
       hsUrl.hidden = true;
       hsNote.textContent = '';
     }
+    updateEmpty();
   }
 
   socket.on('hotspot', applyHotspot);
