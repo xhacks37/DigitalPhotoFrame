@@ -859,7 +859,20 @@ app.get('/api/config', (req, res) => {
   res.json({ beta: envBeta() || fs.existsSync(path.join(__dirname, '.beta')) });
 });
 
-const DESIGN_NOTES = path.join(__dirname, '.design-notes.json');
+// Marks live in a versioned, repo-tracked design-notes.json at the app root so
+// the whole team shares one source of truth; the master frame's 5-minute sync
+// cron (tools/design-sync.sh) pushes panel edits back to GitHub. One-time
+// migration: if the new file is absent but the legacy per-frame dotfile exists,
+// seed from it so no designer marks are lost when a frame updates in place.
+const DESIGN_NOTES = path.join(__dirname, 'design-notes.json');
+const LEGACY_DESIGN_NOTES = path.join(__dirname, '.design-notes.json');
+if (!fs.existsSync(DESIGN_NOTES) && fs.existsSync(LEGACY_DESIGN_NOTES)) {
+  try {
+    const legacy = JSON.parse(fs.readFileSync(LEGACY_DESIGN_NOTES, 'utf8')) || {};
+    fs.writeFileSync(DESIGN_NOTES, JSON.stringify(legacy));
+    console.log('[design-notes] seeded from legacy .design-notes.json');
+  } catch (e) { console.error('[design-notes] legacy seed failed:', e.message); }
+}
 const DESIGN_STATUSES = ['working', 'in-progress', 'do-not-touch'];
 
 app.get('/api/design-notes', (req, res) => {

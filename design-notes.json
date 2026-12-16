@@ -1,0 +1,6 @@
+{
+  "playback": "working",
+  "wifi": "working",
+  "displays": "working",
+  "tailscale": "do-not-touch"
+}
