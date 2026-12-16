@@ -81,6 +81,8 @@ Plug in any USB stick or card reader whose top-level folder is named `pics` and 
 
 [![Scan for the photo import guide](assets/qr-photo-imports.png)](https://github.com/xhacks37/Frame/blob/main/PHOTO-IMPORTS.md)
 
+A frame that finds no photos at all shows this same QR on its own screen.
+
 How filtering decides what plays:
 
 - **"All folders"** (the default) shows every recognized image anywhere in `photos/`.
