@@ -17,7 +17,7 @@ BRANCH="beta"
 FILE="design-notes.json"
 SYNC_DIR="${DESIGN_SYNC_DIR:-$HOME/.design-notes-sync}"
 GIT_IDENTITY="${1:-$HOME/.ssh/gitkey}"
-APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LOCAL_FILE="$APP_DIR/$FILE"
 
 log() { printf '[design-sync] %s\n' "$*" >&2; }   # stderr reaches journald
