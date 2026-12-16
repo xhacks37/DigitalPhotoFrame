@@ -77,6 +77,10 @@ Plug in any USB stick or card reader whose top-level folder is named `pics` and 
 
 > 📖 Full beginner-friendly guide — how pickup works, tag-drop rules, safety rules and troubleshooting: see [PHOTO-IMPORTS.md](PHOTO-IMPORTS.md).
 
+**No photos on your frame yet?** Scan the QR below (or click it) for the same import guide — USB stick or SMB drop, no commands needed:
+
+[![Scan for the photo import guide](assets/qr-photo-imports.png)](https://github.com/xhacks37/Frame/blob/main/PHOTO-IMPORTS.md)
+
 How filtering decides what plays:
 
 - **"All folders"** (the default) shows every recognized image anywhere in `photos/`.
