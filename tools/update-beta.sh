@@ -91,6 +91,7 @@ EXCLUDES=(--exclude '/.git' --exclude '/node_modules' --exclude '/photos'
           --exclude '/displays.json' --exclude '/albums.json'
           --exclude '/backup-*' --exclude '/frame.log' --exclude '/test'
           --exclude '/.env' --exclude '/.beta' --exclude '/.design-notes.json'
+          --exclude '/design-notes.json'  # per-frame local copy; seeded only when absent
           --exclude '/.account-password-default' --exclude '/.updates'
           --exclude '/.update-state' --exclude '/.update-fail')
 
@@ -155,6 +156,8 @@ copy_into() { # fallback copy; returns non-zero if anything failed
   (cd "$TMP/repo" && tar cf - "${tex[@]}" .) | tar xf - -C "$TMP/staging" || return 1
   while IFS= read -r sfile; do
     rel="${sfile#"$TMP/staging/"}"
+    # design-notes.json is a per-frame local copy — never clobbered (rsync excludes it too)
+    [[ "$rel" == "design-notes.json" ]] && continue
     mkdir -p "$APP_DIR/$(dirname "$rel")"
     cp -f -- "$sfile" "$APP_DIR/$rel.upd-tmp" && mv -f "$APP_DIR/$rel.upd-tmp" "$APP_DIR/$rel"
   done < <(find "$TMP/staging" -type f)
@@ -186,6 +189,14 @@ $(date +%s)" > "$FAIL_FILE"
   exit 1
 fi
 log "files copied"
+
+# design-notes.json is a per-frame local copy: updates never clobber an existing
+# one, but a frame that has never had it gets the GitHub version seeded in.
+# Other frames' panel edits stay on their own machine — only MomsFrame pushes them back.
+if [ ! -f "$APP_DIR/design-notes.json" ] && [ -f "$TMP/repo/design-notes.json" ]; then
+  cp -f "$TMP/repo/design-notes.json" "$APP_DIR/design-notes.json"
+  log "seeded design-notes.json from GitHub (no local copy existed)"
+fi
 
 # npm only when the dependency manifest changed (checked before the copy)
 if [[ "$deps_changed" == "1" ]]; then
