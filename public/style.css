@@ -32,7 +32,7 @@ header.topbar {
 }
 .upload-btn:hover { filter: brightness(1.07); transform: translateY(-1px); }
 .upload-btn.secondary { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
-main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+main { flex: 1; padding: 22px; max-width: 95vw; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 /* Desktop: masonry-style two columns — cards flow into whichever column is
    shorter (CSS multi-column), so a tall card never leaves an empty row gap.
    Phones and small tablets keep the single stacked column. */
