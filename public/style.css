@@ -33,6 +33,11 @@ header.topbar {
 .upload-btn:hover { filter: brightness(1.07); transform: translateY(-1px); }
 .upload-btn.secondary { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
 main { flex: 1; padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+/* Desktop: cards lay out two-up (playback | wifi, tailscale | displays);
+   phones and small tablets keep the single stacked column. */
+@media (min-width: 900px) {
+  main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; align-items: start; }
+}
 .hint { font-size: 12px; color: var(--muted); margin: 0; line-height: 1.45; }
 .btn {
   flex: 1; min-width: 90px; cursor: pointer; border-radius: 9px; padding: 8px 10px; font-size: 12px; font-weight: 600;
