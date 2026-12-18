@@ -968,6 +968,10 @@ function setInputLock(enabled) {
   if (enabled) {
     if (!runAsRoot(['chown', 'root:root'].concat(nodes)).ok || !runAsRoot(['chmod', '600'].concat(nodes)).ok)
       return { ok: false, status: inputLockStatus(), message: 'could not lock the input nodes' };
+    // Mode 600 alone is not enough: a named-user ACL (left over from an earlier
+    // unlock, or granted by logind at login) trumps the mode bits. Strip every
+    // ACL entry so nothing can reopen the devices through it.
+    runAsRoot(['setfacl', '-b'].concat(nodes));
     msgs.push('Built-in inputs locked now (mode 0600).');
     if (fs.existsSync(INPUT_LOCK_UNIT)) {
       if (!runAsRoot(['systemctl', 'enable', INPUT_LOCK_UNIT_NAME]).ok) msgs.push('Boot service could not be enabled.');
