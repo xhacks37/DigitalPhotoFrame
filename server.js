@@ -901,7 +901,12 @@ app.post('/api/config/beta', (req, res) => {
 // the installer's boot service + udev rule are in place (reboot-proof).
 const INPUT_LOCK_UNIT = '/etc/systemd/system/dpf-input-lock.service';
 const INPUT_LOCK_UNIT_NAME = 'dpf-input-lock.service'; // systemctl wants the bare name
-const INPUT_LOCK_RULE = '/etc/udev/rules.d/72-dpf-input-lock.rules';
+// Frames installed with an older installer have dpf-* names; newer ones get
+// photo-frame-* names. Check both so boot info is right either way.
+const INPUT_LOCK_RULES = [
+  '/etc/udev/rules.d/72-dpf-input-lock.rules',
+  '/etc/udev/rules.d/72-photo-frame-input-lock.rules',
+];
 
 function builtinInputNodes() {
   const nodes = [];
@@ -926,8 +931,35 @@ function inputBootInfo() {
       enabled = String(r.stdout || '').trim() === 'enabled';
     } catch (e) { /* not queryable — treat as disabled */ }
   }
-  return { installed, enabled, ruleActive: fs.existsSync(INPUT_LOCK_RULE) };
+  const ruleActive = INPUT_LOCK_RULES.some(p => fs.existsSync(p));
+  return { installed, enabled, ruleActive };
 }
+
+// Drift guard: while locked, once a minute re-run a root batch that restores
+// every built-in node to mode 600 with no named ACL entries. udev can restore
+// default group-readable permissions on re-probe, and a leftover named-user
+// ACL trumps mode bits even when the mode looks right — either one would let a
+// session silently reopen the devices. Cheap (one sudo call per pass) and logs
+// only when it actually had to fix something.
+const REASSERT_EVERY_MS = 60_000;
+function reassertBuiltInLock() {
+  const nodes = builtinInputNodes();
+  if (!nodes.length) return { ok: false, fixed: false };
+  const quoted = nodes.map(n => `'${n}'`).join(' ');
+  const script = `for n in ${quoted}; do ` +
+    `[ -e "$n" ] || continue; ` +
+    `if [ "$(stat -c %a "$n")" != "600" ]; then chmod 600 "$n"; CH=1; fi; ` +
+    `if getfacl -p "$n" | grep -qE "^user:[a-z]|^group:[a-z]"; then setfacl -b "$n"; CH=1; fi; ` +
+    `done; [ -z "$CH" ] || echo FIXED`;
+  const r = runAsRoot(['bash', '-c', script], { capture: true });
+  return { ok: r.ok, fixed: /FIXED/.test(r.stdout || '') };
+}
+function reassertIntervalTick() {
+  try { const st = inputLockStatus(); if (!st || !st.locked) return; } catch (e) { return; }
+  const r = reassertBuiltInLock();
+  if (r.ok && r.fixed) console.warn('[input-lock] built-in node permissions drifted; re-locked');
+}
+setInterval(reassertIntervalTick, REASSERT_EVERY_MS).unref();
 
 function inputLockStatus() {
   const boot = inputBootInfo();
@@ -942,7 +974,9 @@ function inputLockStatus() {
 
 // Run a root command like /api/system does: direct when the service is already
 // root, otherwise via passwordless sudo (the installer grants dpf this).
-function runAsRoot(argv) {
+// {capture:true} returns stdout as well (used by the drift guard).
+function runAsRoot(argv, opts) {
+  const capture = !!(opts && opts.capture);
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   if (!isRoot) {
     const auth = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' });
@@ -950,9 +984,17 @@ function runAsRoot(argv) {
     argv = ['sudo', '-n'].concat(argv);
   }
   try {
-    const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit' });
-    return { ok: !r.error && r.status === 0 };
+    const r = spawnSync(argv[0], argv.slice(1), { stdio: capture ? 'pipe' : 'inherit' });
+    return { ok: !r.error && r.status === 0, stdout: capture ? (r.stdout || '').toString() : '' };
   } catch (e) { return { ok: false, message: e.message }; }
+}
+
+// Which of the rule filenames actually exists on this frame (older installs
+// used dpf-*, newer ones photo-frame-*). Falls back to the first candidate so
+// rename attempts behave as harmless no-ops.
+function activeInputLockRulePath() {
+  for (const p of INPUT_LOCK_RULES) if (fs.existsSync(p)) return p;
+  return INPUT_LOCK_RULES[0];
 }
 
 // Flip the built-in input lock both ways. ON: chmod 600 now, then enable the
@@ -977,8 +1019,9 @@ function setInputLock(enabled) {
       if (!runAsRoot(['systemctl', 'enable', INPUT_LOCK_UNIT_NAME]).ok) msgs.push('Boot service could not be enabled.');
       else msgs.push('Boot lock enabled — survives reboots.');
       // If we previously disabled the rule, put it back and reload udev.
-      if (fs.existsSync(INPUT_LOCK_RULE + '.disabled')) {
-        runAsRoot(['mv', INPUT_LOCK_RULE + '.disabled', INPUT_LOCK_RULE]);
+      const rulePath = activeInputLockRulePath();
+      if (fs.existsSync(rulePath + '.disabled')) {
+        runAsRoot(['mv', rulePath + '.disabled', rulePath]);
       }
       runAsRoot(['udevadm', 'control', '--reload-rules']);
     } else {
@@ -999,8 +1042,9 @@ function setInputLock(enabled) {
   } else {
     if (fs.existsSync(INPUT_LOCK_UNIT)) runAsRoot(['systemctl', 'disable', '--now', INPUT_LOCK_UNIT_NAME]);
     let ruleBack = false;
-    if (fs.existsSync(INPUT_LOCK_RULE)) {
-      ruleBack = runAsRoot(['mv', INPUT_LOCK_RULE, INPUT_LOCK_RULE + '.disabled']).ok;
+    const rulePath = activeInputLockRulePath();
+    if (fs.existsSync(rulePath)) {
+      ruleBack = runAsRoot(['mv', rulePath, rulePath + '.disabled']).ok;
       runAsRoot(['udevadm', 'control', '--reload-rules']);
     }
     if (!runAsRoot(['chown', 'root:input'].concat(nodes)).ok || !runAsRoot(['chmod', '620'].concat(nodes)).ok)
@@ -1030,9 +1074,12 @@ function setInputLock(enabled) {
 // if not, while GDM is up showing its greeter, we run the sequence that
 // demonstrably un-sticks it: flip AutomaticLoginEnable off/on across two
 // restarts. The flips always end at True, so custom.conf keeps its original
-// value. Skipped for the first 90s after start so a slow boot is never fought.
+// value. Skipped for the first 45s after start so a slow boot is never fought;
+// afterwards every 30s, with a 90s cooldown between heal sequences so a login
+// already in progress is never cut off mid-way by another restart.
 const GDM_CONF = '/etc/gdm3/custom.conf';
 const graphHealthStartedAt = Date.now();
+let lastHealAt = 0;
 
 function graphicalSessionState() {
   try {
@@ -1051,7 +1098,7 @@ function graphicalSessionState() {
 
 setInterval(() => {
   if (!fs.existsSync(GDM_CONF)) return;                    // no GDM here — nothing to heal
-  if (Date.now() - graphHealthStartedAt < 90_000) return;  // let a slow boot settle first
+  if (Date.now() - graphHealthStartedAt < 45_000) return;  // let a slow boot settle first
   const st = graphicalSessionState();
   if (st.desktop) return;                                   // session is up — all good
   let active = false;
@@ -1067,14 +1114,16 @@ setInterval(() => {
     runAsRoot(['systemctl', 'restart', 'gdm3']);
     return;
   }
+  if (Date.now() - lastHealAt < 90_000) return;            // a heal may still be mid-login
   console.warn('[graphical-health] greeter up but no dpf desktop session; recovering automatic login');
+  lastHealAt = Date.now();                                 // cooldown: next tick waits for this login to finish
   const sleep = () => spawnSync('sleep', ['2'], { stdio: 'ignore' });
   runAsRoot(['sed', '-i', 's/AutomaticLoginEnable=.*/AutomaticLoginEnable=False/', GDM_CONF]);
   runAsRoot(['systemctl', 'restart', 'gdm3']);
   sleep();
   runAsRoot(['sed', '-i', 's/AutomaticLoginEnable=.*/AutomaticLoginEnable=True/', GDM_CONF]);
   runAsRoot(['systemctl', 'restart', 'gdm3']);
-}, 60_000).unref();
+}, 30_000).unref();
 
 app.get('/api/system/inputs', (req, res) => {
   try { res.json(inputLockStatus()); } catch (e) { res.status(500).json({ error: e.message }); }
