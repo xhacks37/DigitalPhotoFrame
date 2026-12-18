@@ -980,6 +980,17 @@ function setInputLock(enabled) {
     } else {
       msgs.push('No boot lock installed — runtime lock only; reinstall with --disable-inputs to make it reboot-proof.');
     }
+    // A running session already holds the devices open, and chmod cannot revoke
+    // an open file descriptor — so restart the graphical session: mutter/libinput
+    // must re-open them fresh and fail against mode 600. Only restart when
+    // auto-login is configured (otherwise the frame would strand on the greeter);
+    // without it, the lock applies at next login and we say so.
+    if (fs.existsSync('/etc/gdm3/custom.conf') && /AutomaticLoginEnable\s*=\s*True/i.test(fs.readFileSync('/etc/gdm3/custom.conf', 'utf8'))) {
+      msgs.push('Restarting the graphical session so the lock takes effect now.');
+      runAsRoot(['systemctl', 'restart', 'gdm3']);
+    } else if (fs.existsSync(INPUT_LOCK_UNIT)) {
+      msgs.push('Lock applies at next login; the running session keeps working until then.');
+    }
   } else {
     if (fs.existsSync(INPUT_LOCK_UNIT)) runAsRoot(['systemctl', 'disable', '--now', INPUT_LOCK_UNIT_NAME]);
     let ruleBack = false;
