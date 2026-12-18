@@ -906,7 +906,7 @@ function builtinInputNodes() {
   for (const name of devs) {
     if (!/^event\d+$/.test(name)) continue;
     let syspath = '';
-    try { syspath = fs.readlinkSync(path.join('/sys/class/input', name, 'device')); } catch (e) { continue; }
+    try { syspath = fs.realpathSync(path.join('/sys/class/input', name, 'device')); } catch (e) { continue; }
     if (/\/(sound|usb)\//.test(syspath)) continue; // audio jacks + external USB keep working
     nodes.push('/dev/input/' + name);
   }
