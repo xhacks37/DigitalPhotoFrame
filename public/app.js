@@ -846,8 +846,8 @@ function applyDesignMarks(marks) {
 // are admin-only server-side (POST ?admin=true), matching the designer gate;
 // non-admin visitors see status only.
 (function initFrameOptions() {
-  const betaEl = $('betaEnroll'), lockToggleEl = $('inputLockToggle'), lockStateEl = $('inputLockState'), statusEl = $('frameOptionsStatus');
-  if (!betaEl || !lockStateEl) return;
+  const betaEl = $('betaEnroll'), lockToggleEl = $('inputLockToggle'), statusEl = $('frameOptionsStatus');
+  if (!betaEl) return;
 
   function repaintBeta() {
     // Re-read flag + marks from the server so colors, defaults and section locks
@@ -865,9 +865,10 @@ function applyDesignMarks(marks) {
       if (!s) return;
       lockToggleEl.checked = !!s.locked;
       const bootNote = (s.boot && s.boot.enabled) ? ' \u2014 reboot-proof via boot service' : '';
-      lockStateEl.textContent = s.locked
-        ? '\uD83D\uDD12 Locked \u2014 built-in touch, keys and trackpad are blocked' + bootNote
-        : (s.count ? 'Open \u2014 ' + s.count + ' built-in input device(s) active' : 'No built-in input devices found');
+      const next = s.locked
+        ? '\uD83D\uDD12 Built-in inputs locked' + bootNote
+        : (s.count ? 'Built-in inputs open \u2014 ' + s.count + ' device(s) active' : 'No built-in input devices found');
+      if (statusEl.textContent !== next) statusEl.textContent = next; // strip updates, no flicker
     }).catch(() => {});
   }
 
@@ -890,10 +891,7 @@ function applyDesignMarks(marks) {
     const on = lockToggleEl.checked;
     lockToggleEl.disabled = true;
     api('/api/system/inputs/toggle?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
-      .then((r) => {
-        statusEl.textContent = (r && r.message) ? r.message : (on ? 'Built-in inputs are now locked.' : 'Built-in inputs are now unlocked.');
-        refreshInputLock();
-      })
+      .then(() => refreshInputLock()) // status strip shows the new state
       .catch((e) => { lockToggleEl.checked = !on; toast('Could not change the built-in input lock: ' + e.message, true); })
       .finally(() => { if (ADMIN_MODE) lockToggleEl.disabled = false; });
   });
