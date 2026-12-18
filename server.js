@@ -900,6 +900,7 @@ app.post('/api/config/beta', (req, res) => {
 // world-readable, so no privilege is needed to read it. Also reports whether
 // the installer's boot service + udev rule are in place (reboot-proof).
 const INPUT_LOCK_UNIT = '/etc/systemd/system/dpf-input-lock.service';
+const INPUT_LOCK_UNIT_NAME = 'dpf-input-lock.service'; // systemctl wants the bare name
 const INPUT_LOCK_RULE = '/etc/udev/rules.d/72-dpf-input-lock.rules';
 
 function builtinInputNodes() {
@@ -921,7 +922,7 @@ function inputBootInfo() {
   let enabled = false;
   if (installed) {
     try {
-      const r = spawnSync('systemctl', ['is-enabled', INPUT_LOCK_UNIT], { stdio: 'pipe' });
+      const r = spawnSync('systemctl', ['is-enabled', INPUT_LOCK_UNIT_NAME], { stdio: 'pipe' });
       enabled = String(r.stdout || '').trim() === 'enabled';
     } catch (e) { /* not queryable — treat as disabled */ }
   }
@@ -969,7 +970,7 @@ function setInputLock(enabled) {
       return { ok: false, status: inputLockStatus(), message: 'could not lock the input nodes' };
     msgs.push('Built-in inputs locked now (mode 0600).');
     if (fs.existsSync(INPUT_LOCK_UNIT)) {
-      if (!runAsRoot(['systemctl', 'enable', INPUT_LOCK_UNIT]).ok) msgs.push('Boot service could not be enabled.');
+      if (!runAsRoot(['systemctl', 'enable', INPUT_LOCK_UNIT_NAME]).ok) msgs.push('Boot service could not be enabled.');
       else msgs.push('Boot lock enabled — survives reboots.');
       // If we previously disabled the rule, put it back and reload udev.
       if (fs.existsSync(INPUT_LOCK_RULE + '.disabled')) {
@@ -980,7 +981,7 @@ function setInputLock(enabled) {
       msgs.push('No boot lock installed — runtime lock only; reinstall with --disable-inputs to make it reboot-proof.');
     }
   } else {
-    if (fs.existsSync(INPUT_LOCK_UNIT)) runAsRoot(['systemctl', 'disable', '--now', INPUT_LOCK_UNIT]);
+    if (fs.existsSync(INPUT_LOCK_UNIT)) runAsRoot(['systemctl', 'disable', '--now', INPUT_LOCK_UNIT_NAME]);
     let ruleBack = false;
     if (fs.existsSync(INPUT_LOCK_RULE)) {
       ruleBack = runAsRoot(['mv', INPUT_LOCK_RULE, INPUT_LOCK_RULE + '.disabled']).ok;
