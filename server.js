@@ -1075,11 +1075,15 @@ function setInputLock(enabled) {
 // demonstrably un-sticks it: flip AutomaticLoginEnable off/on across two
 // restarts. The flips always end at True, so custom.conf keeps its original
 // value. Skipped for the first 45s after start so a slow boot is never fought;
-// afterwards every 30s, with a 90s cooldown between heal sequences so a login
-// already in progress is never cut off mid-way by another restart.
+// afterwards every 30s. A heal only fires once the no-desktop state has
+// persisted for 60s straight — a normal auto-login completes within ~40s, so
+// this never cuts one off mid-flight (that restart storm is exactly what lets
+// a session open devices during the udev re-probe window it creates). A 90s
+// cooldown covers the case where a heal itself needs more time.
 const GDM_CONF = '/etc/gdm3/custom.conf';
 const graphHealthStartedAt = Date.now();
 let lastHealAt = 0;
+let stuckSince = 0;
 
 function graphicalSessionState() {
   try {
@@ -1100,7 +1104,10 @@ setInterval(() => {
   if (!fs.existsSync(GDM_CONF)) return;                    // no GDM here — nothing to heal
   if (Date.now() - graphHealthStartedAt < 45_000) return;  // let a slow boot settle first
   const st = graphicalSessionState();
-  if (st.desktop) return;                                   // session is up — all good
+  if (st.desktop) {                                     // session is up — all good
+    stuckSince = 0;
+    return;
+  }
   let active = false;
   try { active = spawnSync('systemctl', ['is-active', 'gdm3'], { stdio: 'pipe' }).status === 0; } catch (e) {}
   if (!active) {                                            // GDM itself died — restart it
@@ -1109,14 +1116,24 @@ setInterval(() => {
     return;
   }
   if (!st.greeter) return;                                  // mid-transition — next tick will judge
+
+  // Stuck grace: only heal a state that has persisted for 60s straight. A
+  // normal auto-login completes within ~40s, so this never cuts one off
+  // mid-flight — and never restarts GDM into the udev re-probe storm that
+  // lets a new session open devices during a permissions window.
+  const now = Date.now();
+  if (stuckSince === 0) { stuckSince = now; return; }
+  if (now - stuckSince < 60_000) return;                     // login may still be in progress
+  stuckSince = 0;
+  lastHealAt = now;                                          // cooldown covers the next ticks
+
   const conf = fs.readFileSync(GDM_CONF, 'utf8');
-  if (!/AutomaticLoginEnable\s*=/.test(conf)) {             // nothing to heal — just restart GDM
+  if (!/AutomaticLoginEnable\s*=/.test(conf)) {             // no drop-in knob — just restart GDM
     runAsRoot(['systemctl', 'restart', 'gdm3']);
     return;
   }
-  if (Date.now() - lastHealAt < 90_000) return;            // a heal may still be mid-login
+
   console.warn('[graphical-health] greeter up but no dpf desktop session; recovering automatic login');
-  lastHealAt = Date.now();                                 // cooldown: next tick waits for this login to finish
   const sleep = () => spawnSync('sleep', ['2'], { stdio: 'ignore' });
   runAsRoot(['sed', '-i', 's/AutomaticLoginEnable=.*/AutomaticLoginEnable=False/', GDM_CONF]);
   runAsRoot(['systemctl', 'restart', 'gdm3']);
