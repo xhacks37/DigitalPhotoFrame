@@ -26,4 +26,7 @@ for node in /dev/input/event*; do
         */sound/* | */usb/*) continue ;;
     esac
     chmod 600 "$node" 2>/dev/null || true
+    # A leftover named-user ACL trumps the mode bits — strip every ACL entry
+    # so nothing (an earlier unlock, or logind at login) can reopen via it.
+    setfacl -b "$node" 2>/dev/null || true
 done
