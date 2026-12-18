@@ -897,8 +897,11 @@ app.post('/api/config/beta', (req, res) => {
 });
 
 // GET /api/system/inputs — built-in input lock status. Device modes are
-// world-readable, so no privilege is needed: locked = every built-in event
-// node (audio jacks under /sound/ and external USB paths excluded) is 0600.
+// world-readable, so no privilege is needed to read it. Also reports whether
+// the installer's boot service + udev rule are in place (reboot-proof).
+const INPUT_LOCK_UNIT = '/etc/systemd/system/dpf-input-lock.service';
+const INPUT_LOCK_RULE = '/etc/udev/rules.d/72-dpf-input-lock.rules';
+
 function builtinInputNodes() {
   const nodes = [];
   let devs;
@@ -913,44 +916,122 @@ function builtinInputNodes() {
   return nodes;
 }
 
+function inputBootInfo() {
+  const installed = fs.existsSync(INPUT_LOCK_UNIT);
+  let enabled = false;
+  if (installed) {
+    try {
+      const r = spawnSync('systemctl', ['is-enabled', INPUT_LOCK_UNIT], { stdio: 'pipe' });
+      enabled = String(r.stdout || '').trim() === 'enabled';
+    } catch (e) { /* not queryable — treat as disabled */ }
+  }
+  return { installed, enabled, ruleActive: fs.existsSync(INPUT_LOCK_RULE) };
+}
+
 function inputLockStatus() {
+  const boot = inputBootInfo();
   const nodes = builtinInputNodes();
-  if (!nodes.length) return { locked: false, count: 0, lockedCount: 0 };
+  if (!nodes.length) return { locked: false, count: 0, lockedCount: 0, boot };
   let lockedCount = 0;
   for (const n of nodes) {
     try { const st = fs.statSync(n); if ((st.mode & 0o777) === 0o600) lockedCount++; } catch (e) { /* node gone */ }
   }
-  return { locked: lockedCount === nodes.length, count: nodes.length, lockedCount };
+  return { locked: lockedCount === nodes.length, count: nodes.length, lockedCount, boot };
+}
+
+// Run a root command like /api/system does: direct when the service is already
+// root, otherwise via passwordless sudo (the installer grants dpf this).
+function runAsRoot(argv) {
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  if (!isRoot) {
+    const auth = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' });
+    if (auth.error || auth.status !== 0) return { ok: false, message: 'This frame user cannot run sudo without a password.' };
+    argv = ['sudo', '-n'].concat(argv);
+  }
+  try {
+    const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit' });
+    return { ok: !r.error && r.status === 0 };
+  } catch (e) { return { ok: false, message: e.message }; }
+}
+
+// Flip the built-in input lock both ways. ON: chmod 600 now, then enable the
+// boot service + udev rule when installed so it survives reboots. OFF: undo
+// the persistence first (nothing may re-lock mid-unlock), restore node
+// permissions (0620 root:input + ACL for the session user, so touch/keys work
+// again immediately and after reboot), then re-trigger udev so libinput/mutter
+// pick the devices back up. Externals (/sound/, /usb/) are never touched.
+function setInputLock(enabled) {
+  const nodes = builtinInputNodes();
+  if (!nodes.length) return { ok: true, status: inputLockStatus(), message: 'no built-in input devices found' };
+  const msgs = [];
+  if (enabled) {
+    if (!runAsRoot(['chown', 'root:root'].concat(nodes)).ok || !runAsRoot(['chmod', '600'].concat(nodes)).ok)
+      return { ok: false, status: inputLockStatus(), message: 'could not lock the input nodes' };
+    msgs.push('Built-in inputs locked now (mode 0600).');
+    if (fs.existsSync(INPUT_LOCK_UNIT)) {
+      if (!runAsRoot(['systemctl', 'enable', INPUT_LOCK_UNIT]).ok) msgs.push('Boot service could not be enabled.');
+      else msgs.push('Boot lock enabled — survives reboots.');
+      // If we previously disabled the rule, put it back and reload udev.
+      if (fs.existsSync(INPUT_LOCK_RULE + '.disabled')) {
+        runAsRoot(['mv', INPUT_LOCK_RULE + '.disabled', INPUT_LOCK_RULE]);
+      }
+      runAsRoot(['udevadm', 'control', '--reload-rules']);
+    } else {
+      msgs.push('No boot lock installed — runtime lock only; reinstall with --disable-inputs to make it reboot-proof.');
+    }
+  } else {
+    if (fs.existsSync(INPUT_LOCK_UNIT)) runAsRoot(['systemctl', 'disable', '--now', INPUT_LOCK_UNIT]);
+    let ruleBack = false;
+    if (fs.existsSync(INPUT_LOCK_RULE)) {
+      ruleBack = runAsRoot(['mv', INPUT_LOCK_RULE, INPUT_LOCK_RULE + '.disabled']).ok;
+      runAsRoot(['udevadm', 'control', '--reload-rules']);
+    }
+    if (!runAsRoot(['chown', 'root:input'].concat(nodes)).ok || !runAsRoot(['chmod', '620'].concat(nodes)).ok)
+      return { ok: false, status: inputLockStatus(), message: 'could not restore node permissions' };
+    const user = process.env.USER || process.env.LOGNAME || '';
+    if (user) {
+      // ACL grants the session user access right away; group membership covers
+      // future logins/reboots without depending on udev tags.
+      runAsRoot(['setfacl', '-m', 'u:' + user + ':rw-'].concat(nodes));
+      runAsRoot(['usermod', '-aG', 'input', user]);
+    }
+    msgs.push('Built-in inputs unlocked (mode 0620, session ACL restored).');
+    if (ruleBack) msgs.push('Re-lock rule disabled — stays off until toggled back on.');
+    // Let udev re-evaluate input devices so libinput/mutter reopen them.
+    runAsRoot(['udevadm', 'trigger', '--action=change', '--subsystem-match=input']);
+  }
+  console.log('[frame-options] built-in inputs ->', enabled ? 'LOCKED' : 'UNLOCKED');
+  return { ok: true, status: inputLockStatus(), message: msgs.join(' ') };
 }
 
 app.get('/api/system/inputs', (req, res) => {
   try { res.json(inputLockStatus()); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// POST /api/system/inputs/lock — apply the same chmod 600 lock the installer's
-// boot service uses, mid-session, via passwordless sudo like /api/system.
-// Admin-gated. Note: frames installed with --disable-inputs re-lock on every
-// udev change event, so this is a safety lock for already-open input, not an
-// unlock path; permanent behavior lives in the boot service + udev rule.
+// POST /api/system/inputs/toggle?admin=true — flip the lock both ways.
+app.post('/api/system/inputs/toggle', (req, res) => {
+  if (String(req.query.admin || '').toLowerCase() !== 'true')
+    return res.status(403).json({ error: 'admin=true required' });
+  const enabled = !!((req.body || {}).enabled);
+  try {
+    const r = setInputLock(enabled);
+    if (!r.ok && r.message === 'This frame user cannot run sudo without a password.')
+      return res.status(503).json({ error: r.message });
+    res.json(r);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Legacy alias: POST /api/system/inputs/lock = toggle on.
 app.post('/api/system/inputs/lock', (req, res) => {
   if (String(req.query.admin || '').toLowerCase() !== 'true')
     return res.status(403).json({ error: 'admin=true required' });
-  const nodes = builtinInputNodes();
-  if (!nodes.length) return res.json({ ok: true, status: inputLockStatus(), message: 'no built-in input devices found' });
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-  let argv;
-  if (isRoot) {
-    argv = ['chmod', '600'].concat(nodes);
-  } else {
-    const auth = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' });
-    if (auth.error || auth.status !== 0)
-      return res.status(503).json({ error: 'This frame user cannot run sudo without a password.' });
-    argv = ['sudo', '-n', 'chmod', '600'].concat(nodes);
-  }
   try {
-    const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit' });
-    console.log('[frame-options] locking built-in inputs via:', argv.join(' '));
-    res.json({ ok: !r.error, status: inputLockStatus() });
+    const r = setInputLock(true);
+    if (!r.ok && r.message === 'This frame user cannot run sudo without a password.')
+      return res.status(503).json({ error: r.message });
+    res.json(r);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

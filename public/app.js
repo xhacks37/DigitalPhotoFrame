@@ -846,7 +846,7 @@ function applyDesignMarks(marks) {
 // are admin-only server-side (POST ?admin=true), matching the designer gate;
 // non-admin visitors see status only.
 (function initFrameOptions() {
-  const betaEl = $('betaEnroll'), lockStateEl = $('inputLockState'), lockBtn = $('inputLockBtn'), statusEl = $('frameOptionsStatus');
+  const betaEl = $('betaEnroll'), lockToggleEl = $('inputLockToggle'), lockStateEl = $('inputLockState'), statusEl = $('frameOptionsStatus');
   if (!betaEl || !lockStateEl) return;
 
   function repaintBeta() {
@@ -863,14 +863,15 @@ function applyDesignMarks(marks) {
   function refreshInputLock() {
     api('/api/system/inputs').then((s) => {
       if (!s) return;
+      lockToggleEl.checked = !!s.locked;
+      const bootNote = (s.boot && s.boot.enabled) ? ' \u2014 reboot-proof via boot service' : '';
       lockStateEl.textContent = s.locked
-        ? '\uD83D\uDD12 Locked — built-in touch, keys and trackpad are blocked'
-        : (s.count ? 'Open — ' + s.count + ' built-in input device(s) active' : 'No built-in input devices found');
-      lockBtn.hidden = !!s.locked;
+        ? '\uD83D\uDD12 Locked \u2014 built-in touch, keys and trackpad are blocked' + bootNote
+        : (s.count ? 'Open \u2014 ' + s.count + ' built-in input device(s) active' : 'No built-in input devices found');
     }).catch(() => {});
   }
 
-  // Mirror the server flag on load.
+  // Mirror the server flags on load.
   api('/api/config').then((c) => { if (c) betaEl.checked = !!c.beta; }).catch(() => {});
 
   betaEl.addEventListener('change', () => {
@@ -878,29 +879,30 @@ function applyDesignMarks(marks) {
     betaEl.disabled = true;
     api('/api/config/beta?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
       .then(() => {
-        statusEl.textContent = on ? 'This frame is now enrolled in the beta channel.' : 'Beta enrollment switched off — normal colors.';
+        statusEl.textContent = on ? 'This frame is now enrolled in the beta channel.' : 'Beta enrollment switched off \u2014 normal colors.';
         repaintBeta(); // colors/section locks follow immediately
       })
       .catch((e) => { betaEl.checked = !on; toast('Could not change beta enrollment: ' + e.message, true); })
       .finally(() => { if (ADMIN_MODE) betaEl.disabled = false; });
   });
 
-  lockBtn.addEventListener('click', () => {
-    lockBtn.disabled = true;
-    api('/api/system/inputs/lock?admin=true', { method: 'POST' })
+  if (lockToggleEl) lockToggleEl.addEventListener('change', () => {
+    const on = lockToggleEl.checked;
+    lockToggleEl.disabled = true;
+    api('/api/system/inputs/toggle?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
       .then((r) => {
-        statusEl.textContent = (r && r.status && r.status.locked) ? 'Built-in inputs are now locked.' : 'Could not lock built-in inputs — check the server log.';
+        statusEl.textContent = (r && r.message) ? r.message : (on ? 'Built-in inputs are now locked.' : 'Built-in inputs are now unlocked.');
         refreshInputLock();
       })
-      .catch((e) => toast('Could not lock inputs: ' + e.message, true))
-      .finally(() => { lockBtn.disabled = false; });
+      .catch((e) => { lockToggleEl.checked = !on; toast('Could not change the built-in input lock: ' + e.message, true); })
+      .finally(() => { if (ADMIN_MODE) lockToggleEl.disabled = false; });
   });
 
   if (!ADMIN_MODE) {
     // Status is visible to everyone; the controls are admin-only (the server
     // enforces that too), so hide them instead of showing dead toggles.
     betaEl.disabled = true;
-    lockBtn.style.display = 'none';
+    if (lockToggleEl) lockToggleEl.style.display = 'none';
   }
   refreshInputLock();
   setInterval(refreshInputLock, 10000);

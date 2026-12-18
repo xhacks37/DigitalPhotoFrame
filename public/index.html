@@ -117,10 +117,9 @@
           <small>Beta frames show colored section marks, pull design notes from GitHub and follow the beta update channel. Toggling this flips the frame's beta flag — colors update immediately.</small>
         </div>
         <div class="field">
-          <label>Built-in input lock</label>
+          <label for="inputLockToggle"><input type="checkbox" id="inputLockToggle" /> Disable built-in inputs</label>
           <p class="wifi-line" id="inputLockState">checking…</p>
-          <button type="button" class="btn" id="inputLockBtn" hidden>Lock inputs now</button>
-          <small>Blocks the built-in touchscreen, trackpad and keyboard so nothing can interrupt the slideshow — external USB/Bluetooth devices keep working. The lock applies immediately to new input; for a reboot-proof lock, install this frame with --disable-inputs.</small>
+          <small>Blocks the built-in touchscreen, trackpad and keyboard so nothing can interrupt the slideshow — external USB devices keep working. Toggling on locks them now and, when the boot lock is installed, makes it reboot-proof; off undoes both.</small>
         </div>
       </div>
       <div class="settings-status" id="frameOptionsStatus"></div>
