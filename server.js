@@ -980,14 +980,15 @@ function setInputLock(enabled) {
     } else {
       msgs.push('No boot lock installed — runtime lock only; reinstall with --disable-inputs to make it reboot-proof.');
     }
-    // A running session already holds the devices open, and chmod cannot revoke
-    // an open file descriptor — so restart the graphical session: mutter/libinput
-    // must re-open them fresh and fail against mode 600. Only restart when
-    // auto-login is configured (otherwise the frame would strand on the greeter);
-    // without it, the lock applies at next login and we say so.
+    // A running session already holds the devices open and chmod cannot revoke
+    // an open file descriptor, so end every session on the seat: auto-login puts
+    // a fresh graphical session up within seconds, mutter/libinput must re-open
+    // the built-ins against mode 600 (and fail), and the photo-frame-kiosk user
+    // unit restarts with it. Without auto-login configured we only say "applies
+    // at next login" rather than stranding the frame on the greeter.
     if (fs.existsSync('/etc/gdm3/custom.conf') && /AutomaticLoginEnable\s*=\s*True/i.test(fs.readFileSync('/etc/gdm3/custom.conf', 'utf8'))) {
-      msgs.push('Restarting the graphical session so the lock takes effect now.');
-      runAsRoot(['systemctl', 'restart', 'gdm3']);
+      msgs.push('Ending the graphical session so the lock takes effect now.');
+      runAsRoot(['loginctl', 'terminate-seat', 'seat0']);
     } else if (fs.existsSync(INPUT_LOCK_UNIT)) {
       msgs.push('Lock applies at next login; the running session keeps working until then.');
     }
@@ -1015,6 +1016,61 @@ function setInputLock(enabled) {
   console.log('[frame-options] built-in inputs ->', enabled ? 'LOCKED' : 'UNLOCKED');
   return { ok: true, status: inputLockStatus(), message: msgs.join(' ') };
 }
+
+// ---------------------------------------------------- graphical session health
+// A forced session teardown (the input lock above ends every session on the
+// seat) can leave GDM in a state where it silently never retries automatic
+// login — empirically, after terminate-seat or stopping user@1000.service,
+// subsequent greeters never log dpf back in and the frame would sit locked at
+// the greeter. Every 60s we check whether dpf actually has a desktop session;
+// if not, while GDM is up showing its greeter, we run the sequence that
+// demonstrably un-sticks it: flip AutomaticLoginEnable off/on across two
+// restarts. The flips always end at True, so custom.conf keeps its original
+// value. Skipped for the first 90s after start so a slow boot is never fought.
+const GDM_CONF = '/etc/gdm3/custom.conf';
+const graphHealthStartedAt = Date.now();
+
+function graphicalSessionState() {
+  try {
+    const r = spawnSync('bash', ['-c', 'ps -eo user=,args= | grep gnome-shell || true'], { encoding: 'utf8' });
+    let greeter = false, desktop = false;
+    for (const line of (r.stdout || '').split('\n')) {
+      if (!line.trim()) continue;
+      const parts = line.trim().split(/\s+/);
+      const user = parts[0], cmd = parts.slice(1).join(' ');
+      if (/^gdm/.test(user) || /--mode=gdm\b/.test(cmd)) greeter = true;
+      if (user === 'dpf' && /--mode=ubuntu\b/.test(cmd)) desktop = true;
+    }
+    return { greeter, desktop };
+  } catch (e) { return { greeter: false, desktop: false }; }
+}
+
+setInterval(() => {
+  if (!fs.existsSync(GDM_CONF)) return;                    // no GDM here — nothing to heal
+  if (Date.now() - graphHealthStartedAt < 90_000) return;  // let a slow boot settle first
+  const st = graphicalSessionState();
+  if (st.desktop) return;                                   // session is up — all good
+  let active = false;
+  try { active = spawnSync('systemctl', ['is-active', 'gdm3'], { stdio: 'pipe' }).status === 0; } catch (e) {}
+  if (!active) {                                            // GDM itself died — restart it
+    console.warn('[graphical-health] gdm3 not running; restarting');
+    runAsRoot(['systemctl', 'restart', 'gdm3']);
+    return;
+  }
+  if (!st.greeter) return;                                  // mid-transition — next tick will judge
+  const conf = fs.readFileSync(GDM_CONF, 'utf8');
+  if (!/AutomaticLoginEnable\s*=/.test(conf)) {             // nothing to heal — just restart GDM
+    runAsRoot(['systemctl', 'restart', 'gdm3']);
+    return;
+  }
+  console.warn('[graphical-health] greeter up but no dpf desktop session; recovering automatic login');
+  const sleep = () => spawnSync('sleep', ['2'], { stdio: 'ignore' });
+  runAsRoot(['sed', '-i', 's/AutomaticLoginEnable=.*/AutomaticLoginEnable=False/', GDM_CONF]);
+  runAsRoot(['systemctl', 'restart', 'gdm3']);
+  sleep();
+  runAsRoot(['sed', '-i', 's/AutomaticLoginEnable=.*/AutomaticLoginEnable=True/', GDM_CONF]);
+  runAsRoot(['systemctl', 'restart', 'gdm3']);
+}, 60_000).unref();
 
 app.get('/api/system/inputs', (req, res) => {
   try { res.json(inputLockStatus()); } catch (e) { res.status(500).json({ error: e.message }); }

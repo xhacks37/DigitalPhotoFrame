@@ -429,7 +429,7 @@ Requires=graphical-session.target
 
 [Service]
 Type=simple
-ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset -dpms 2>/dev/null"
+ExecStartPre=/bin/sh -c "xset s off 2>/dev/null; xset s 0 0 0 2>/dev/null; xset -dpms 2>/dev/null; true"
 # Import the root CA into Firefox's own profile cert DB (snap Firefox ignores
 # the system trust store). Idempotent; never blocks the kiosk from starting.
 ExecStartPre=-/bin/bash "$APP_DIR/ensure-firefox-trust.sh"
