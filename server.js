@@ -863,6 +863,99 @@ app.get('/api/config', (req, res) => {
   res.json({ beta: envBeta() || fs.existsSync(path.join(APP_DIR, '.beta')) });
 });
 
+// ---- frame options: beta enrollment + built-in input lock -------------------
+// POST /api/config/beta flips this frame's beta flag: BETA_MODE in .env plus
+// the legacy .beta marker, kept in sync so both readers (installer semantics +
+// envBeta above) always agree. Admin-gated like designer-mark edits.
+app.post('/api/config/beta', (req, res) => {
+  if (String(req.query.admin || '').toLowerCase() !== 'true')
+    return res.status(403).json({ error: 'admin=true required' });
+  const enabled = !!((req.body || {}).enabled);
+  try {
+    const envPath = path.join(APP_DIR, '.env');
+    let raw = '';
+    try { raw = fs.readFileSync(envPath, 'utf8'); } catch (e) { /* no .env yet */ }
+    const lines = raw.split('\n').filter((l) => l.trim() !== '' && !/^\s*BETA_MODE\s*=/i.test(l));
+    if (enabled) {
+      lines.push('BETA_MODE=1');
+      fs.writeFileSync(envPath, lines.join('\n') + '\n');
+    } else if (lines.length) {
+      fs.writeFileSync(envPath, lines.join('\n') + '\n');
+    } else if (fs.existsSync(envPath)) {
+      fs.unlinkSync(envPath); // nothing else left in .env — don't leave an empty file behind
+    }
+    const marker = path.join(APP_DIR, '.beta');
+    try {
+      if (enabled) fs.writeFileSync(marker, '');
+      else if (fs.existsSync(marker)) fs.unlinkSync(marker);
+    } catch (e) { /* marker cleanup is best-effort; .env is authoritative */ }
+    console.log('[frame-options] beta enrollment set to', enabled ? 'ON' : 'OFF');
+    res.json({ ok: true, beta: enabled });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// GET /api/system/inputs — built-in input lock status. Device modes are
+// world-readable, so no privilege is needed: locked = every built-in event
+// node (audio jacks under /sound/ and external USB paths excluded) is 0600.
+function builtinInputNodes() {
+  const nodes = [];
+  let devs;
+  try { devs = fs.readdirSync('/dev/input'); } catch (e) { return nodes; }
+  for (const name of devs) {
+    if (!/^event\d+$/.test(name)) continue;
+    let syspath = '';
+    try { syspath = fs.readlinkSync(path.join('/sys/class/input', name, 'device')); } catch (e) { continue; }
+    if (/\/(sound|usb)\//.test(syspath)) continue; // audio jacks + external USB keep working
+    nodes.push('/dev/input/' + name);
+  }
+  return nodes;
+}
+
+function inputLockStatus() {
+  const nodes = builtinInputNodes();
+  if (!nodes.length) return { locked: false, count: 0, lockedCount: 0 };
+  let lockedCount = 0;
+  for (const n of nodes) {
+    try { const st = fs.statSync(n); if ((st.mode & 0o777) === 0o600) lockedCount++; } catch (e) { /* node gone */ }
+  }
+  return { locked: lockedCount === nodes.length, count: nodes.length, lockedCount };
+}
+
+app.get('/api/system/inputs', (req, res) => {
+  try { res.json(inputLockStatus()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// POST /api/system/inputs/lock — apply the same chmod 600 lock the installer's
+// boot service uses, mid-session, via passwordless sudo like /api/system.
+// Admin-gated. Note: frames installed with --disable-inputs re-lock on every
+// udev change event, so this is a safety lock for already-open input, not an
+// unlock path; permanent behavior lives in the boot service + udev rule.
+app.post('/api/system/inputs/lock', (req, res) => {
+  if (String(req.query.admin || '').toLowerCase() !== 'true')
+    return res.status(403).json({ error: 'admin=true required' });
+  const nodes = builtinInputNodes();
+  if (!nodes.length) return res.json({ ok: true, status: inputLockStatus(), message: 'no built-in input devices found' });
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  let argv;
+  if (isRoot) {
+    argv = ['chmod', '600'].concat(nodes);
+  } else {
+    const auth = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' });
+    if (auth.error || auth.status !== 0)
+      return res.status(503).json({ error: 'This frame user cannot run sudo without a password.' });
+    argv = ['sudo', '-n', 'chmod', '600'].concat(nodes);
+  }
+  try {
+    const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit' });
+    console.log('[frame-options] locking built-in inputs via:', argv.join(' '));
+    res.json({ ok: !r.error, status: inputLockStatus() });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Marks live in a versioned, repo-tracked design-notes.json at the app root so
 // the whole team shares one source of truth; the master frame's 5-minute sync
 // cron (tools/design-sync.sh) pushes panel edits back to GitHub. Frames with no

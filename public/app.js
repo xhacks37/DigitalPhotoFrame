@@ -837,3 +837,71 @@ function applyDesignMarks(marks) {
       applyDesignMarks(m || {});
     }).catch(() => {});
 })();
+
+// ---- frame options: beta enrollment + built-in input lock --------------------
+// Beta toggle flips BETA_MODE in the server's .env (+ legacy .beta marker, kept
+// in sync server-side) and repaints section colors with a fresh marks fetch.
+// The input-lock card shows live node-permission status and can apply the same
+// chmod 600 lock the installer's boot service uses, mid-session. Both mutators
+// are admin-only server-side (POST ?admin=true), matching the designer gate;
+// non-admin visitors see status only.
+(function initFrameOptions() {
+  const betaEl = $('betaEnroll'), lockStateEl = $('inputLockState'), lockBtn = $('inputLockBtn'), statusEl = $('frameOptionsStatus');
+  if (!betaEl || !lockStateEl) return;
+
+  function repaintBeta() {
+    // Re-read flag + marks from the server so colors, defaults and section locks
+    // all agree with what was just written — cheap local calls.
+    Promise.all([api('/api/config').catch(() => null), api('/api/design-notes').catch(() => ({}))])
+      .then(([c, m]) => {
+        if (c && c.beta) document.body.dataset.beta = '1'; else document.body.dataset.beta = '';
+        applyDesignMarks(m || {});
+      })
+      .catch(() => {});
+  }
+
+  function refreshInputLock() {
+    api('/api/system/inputs').then((s) => {
+      if (!s) return;
+      lockStateEl.textContent = s.locked
+        ? '\uD83D\uDD12 Locked — built-in touch, keys and trackpad are blocked'
+        : (s.count ? 'Open — ' + s.count + ' built-in input device(s) active' : 'No built-in input devices found');
+      lockBtn.hidden = !!s.locked;
+    }).catch(() => {});
+  }
+
+  // Mirror the server flag on load.
+  api('/api/config').then((c) => { if (c) betaEl.checked = !!c.beta; }).catch(() => {});
+
+  betaEl.addEventListener('change', () => {
+    const on = betaEl.checked;
+    betaEl.disabled = true;
+    api('/api/config/beta?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
+      .then(() => {
+        statusEl.textContent = on ? 'This frame is now enrolled in the beta channel.' : 'Beta enrollment switched off — normal colors.';
+        repaintBeta(); // colors/section locks follow immediately
+      })
+      .catch((e) => { betaEl.checked = !on; toast('Could not change beta enrollment: ' + e.message, true); })
+      .finally(() => { if (ADMIN_MODE) betaEl.disabled = false; });
+  });
+
+  lockBtn.addEventListener('click', () => {
+    lockBtn.disabled = true;
+    api('/api/system/inputs/lock?admin=true', { method: 'POST' })
+      .then((r) => {
+        statusEl.textContent = (r && r.status && r.status.locked) ? 'Built-in inputs are now locked.' : 'Could not lock built-in inputs — check the server log.';
+        refreshInputLock();
+      })
+      .catch((e) => toast('Could not lock inputs: ' + e.message, true))
+      .finally(() => { lockBtn.disabled = false; });
+  });
+
+  if (!ADMIN_MODE) {
+    // Status is visible to everyone; the controls are admin-only (the server
+    // enforces that too), so hide them instead of showing dead toggles.
+    betaEl.disabled = true;
+    lockBtn.style.display = 'none';
+  }
+  refreshInputLock();
+  setInterval(refreshInputLock, 10000);
+})();
