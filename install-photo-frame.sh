@@ -4,7 +4,7 @@
 # Ubuntu 26.04 (with the built-in Firefox as the screen display).
 #
 # Usage:
-#   sudo bash install-photo-frame.sh [--beta] [--tailscale] [branch-or-tag]
+#   sudo bash install-photo-frame.sh [--beta] [--tailscale] [--disable-inputs] [branch-or-tag]
 #
 # What it does:
 #   1. Installs OS dependencies (nodejs, npm, firefox, git, rsync, iw — iw lists
@@ -44,7 +44,11 @@
 #      touchscreen, plus any external mouse/keyboard) via a libinput udev rule
 #      so nothing can interrupt the slideshow; the frame is administered
 #      remotely through the config UI / SSH. Pass --beta to skip this —
-#      local input stays fully working for beta testing. Pass --tailscale to
+#      local input stays fully working for beta testing. For a stronger,
+#      reboot-proof lock that leaves external USB/Bluetooth devices working,
+#      pass --disable-inputs: it installs input-lock/ (device-node permissions
+#      + boot service + udev re-lock rule) instead of the libinput rule.
+#      Pass --tailscale to
 #      additionally install Tailscale and enable it at boot, so the daemon is
 #      ready when you sign the frame into your tailnet from the Settings UI
 #      (no login step here — signing in is on-demand now).
@@ -74,15 +78,19 @@ REPO_REF="${REPO_REF:-main}"
 
 # Argument parsing: --beta (anywhere) installs from the beta branch and keeps
 # local input devices enabled for beta testing; --tailscale (anywhere) installs
-# Tailscale and enables it at boot; the first non-flag argument is the branch or
-# tag to install.
+# Tailscale and enables it at boot; --disable-inputs (anywhere) replaces the
+# libinput lockout with the stronger device-node lock from input-lock/
+# (external USB/Bluetooth stays working); the first non-flag argument is the
+# branch or tag to install.
 BETA_MODE=0
 TAILSCALE_MODE=0
+DISABLE_INPUTS=0
 BRANCH_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --beta) BETA_MODE=1 ;;
     --tailscale) TAILSCALE_MODE=1 ;; # before the generic -*) branch
+    --disable-inputs) DISABLE_INPUTS=1 ;;
     -*)     ;; # other flags: ignored
     *)      [[ -z "$BRANCH_ARG" ]] && BRANCH_ARG="$arg" ;;
   esac
@@ -516,6 +524,8 @@ su - "$KIOSK_USER" -c '
 # ----------------------------------------------------- kiosk input lockout
 if [[ "$BETA_MODE" -eq 1 ]]; then
   LOG "--beta: skipping input lockout — keyboard, trackpad and touchscreen stay enabled"
+elif [[ "$DISABLE_INPUTS" -eq 1 ]]; then
+  LOG "--disable-inputs: libinput lockout replaced by the device-node lock below (external USB/Bluetooth stays working)"
 else
 LOG "Disabling keyboard, trackpad and touchscreen input (kiosk mode)"
 
@@ -541,6 +551,27 @@ udevadm control --reload-rules 2>/dev/null || true
 # it opened at session start, so full effect needs a reboot (or a new graphical session).
 udevadm trigger --subsystem-match=input 2>/dev/null || true
 WARN "Input lockout active for newly connected devices; already-open ones stay live until next reboot"
+fi
+
+# ----------------------------------------------------- built-in input lock (--disable-inputs)
+# Stronger, reboot-proof alternative to the libinput rule above: locks the
+# built-in input device nodes at the permission layer (chmod 600), so a
+# desktop session can never open them — not even after a session restart.
+# External USB/Bluetooth input and audio jacks are deliberately left working.
+if [[ "$DISABLE_INPUTS" -eq 1 ]]; then
+  LOG "Installing built-in input lock from $SRC_DIR/input-lock/"
+  install -m 755 "$SRC_DIR/input-lock/photo-frame-input-lock.sh" /usr/local/bin/photo-frame-input-lock.sh
+  install -m 644 "$SRC_DIR/input-lock/photo-frame-input-lock.service" /etc/systemd/system/photo-frame-input-lock.service
+  install -m 644 "$SRC_DIR/input-lock/72-photo-frame-input-lock.rules" /etc/udev/rules.d/72-photo-frame-input-lock.rules
+  systemctl daemon-reload
+  systemctl enable photo-frame-input-lock.service >/dev/null 2>&1 \
+    && LOG "photo-frame-input-lock.service enabled — locks built-ins at every boot before graphical.target" \
+    || WARN "could not enable photo-frame-input-lock.service — run it manually if needed"
+  udevadm control --reload-rules 2>/dev/null || true
+  # Lock any built-in nodes that exist right now; the boot service re-locks
+  # them every time, and the udev rule covers late add/change events.
+  /usr/local/bin/photo-frame-input-lock.sh
+  LOG "Built-ins locked at device-node level; external USB/Bluetooth input still works"
 fi
 
 # ----------------------------------------------------- samba share

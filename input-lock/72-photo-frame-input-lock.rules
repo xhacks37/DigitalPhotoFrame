@@ -1,0 +1,9 @@
+# Photo Frame kiosk: lock built-in input device nodes (touchscreen, trackpad,
+# keyboard) at the permission layer so a desktop session cannot open them.
+# Excluded: audio jacks (/sound/) and external USB devices — those keep working.
+# Re-applied on every boot by photo-frame-input-lock.service; this rule closes
+# the window where udevd re-permissions a node after that service has run.
+# NOTE: only glob patterns are used here — some udev builds reject regex
+# operators (~ / !~) in rules files.
+# Undo: delete this file, disable/remove photo-frame-input-lock.service, reboot.
+SUBSYSTEM=="input", ACTION=="add|change", ENV{ID_INPUT}=="1", ENV{DEVPATH}!="*sound*", ENV{DEVPATH}!="*/usb/*", MODE="0600"

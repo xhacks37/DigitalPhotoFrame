@@ -1,0 +1,10 @@
+[Unit]
+Description=Photo Frame built-in input lock
+Before=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/photo-frame-input-lock.sh
+
+[Install]
+WantedBy=graphical.target
