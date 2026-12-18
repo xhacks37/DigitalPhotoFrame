@@ -864,6 +864,28 @@ app.get('/api/config', (req, res) => {
 });
 
 // ---- frame options: beta enrollment + built-in input lock -------------------
+// Rhea wants every admin change to land in a clean state: flipping the beta
+// flag or the built-in input lock reboots the frame a few seconds after the
+// response goes out (so the UI still sees the change, then the frame restarts).
+// One pending reboot at a time; nothing is scheduled unless sudo works.
+let rebootTimer = null;
+function canReboot() {
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  if (isRoot) return true;
+  try { return spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore' }).status === 0; } catch (e) { return false; }
+}
+function scheduleReboot(reason) {
+  if (rebootTimer) clearTimeout(rebootTimer);          // a newer change replaces the older one
+  if (!canReboot()) return false;                       // no sudo — skip silently, don't error
+  rebootTimer = setTimeout(() => {
+    rebootTimer = null;
+    console.log('[frame-options] ' + reason + '; rebooting frame now');
+    const r = runAsRoot(['systemctl', 'reboot']);
+    if (!r.ok) console.error('[frame-options] reboot failed:', r.message);
+  }, 5000).unref();
+  return true;
+}
+
 // POST /api/config/beta flips this frame's beta flag: BETA_MODE in .env plus
 // the legacy .beta marker, kept in sync so both readers (installer semantics +
 // envBeta above) always agree. Admin-gated like designer-mark edits.
@@ -890,7 +912,8 @@ app.post('/api/config/beta', (req, res) => {
       else if (fs.existsSync(marker)) fs.unlinkSync(marker);
     } catch (e) { /* marker cleanup is best-effort; .env is authoritative */ }
     console.log('[frame-options] beta enrollment set to', enabled ? 'ON' : 'OFF');
-    res.json({ ok: true, beta: enabled });
+    const willReboot = scheduleReboot('beta enrollment changed to ' + (enabled ? 'ON' : 'OFF'));
+    res.json({ ok: true, beta: enabled, rebootScheduled: willReboot });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -1155,6 +1178,7 @@ app.post('/api/system/inputs/toggle', (req, res) => {
     const r = setInputLock(enabled);
     if (!r.ok && r.message === 'This frame user cannot run sudo without a password.')
       return res.status(503).json({ error: r.message });
+    if (r.ok) r.rebootScheduled = scheduleReboot('built-in input lock changed to ' + (enabled ? 'ON' : 'OFF'));
     res.json(r);
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -1169,6 +1193,7 @@ app.post('/api/system/inputs/lock', (req, res) => {
     const r = setInputLock(true);
     if (!r.ok && r.message === 'This frame user cannot run sudo without a password.')
       return res.status(503).json({ error: r.message });
+    if (r.ok) r.rebootScheduled = scheduleReboot('built-in input lock changed to ON');
     res.json(r);
   } catch (e) {
     res.status(500).json({ error: e.message });

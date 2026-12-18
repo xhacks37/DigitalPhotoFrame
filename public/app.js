@@ -879,8 +879,9 @@ function applyDesignMarks(marks) {
     const on = betaEl.checked;
     betaEl.disabled = true;
     api('/api/config/beta?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
-      .then(() => {
+      .then((r) => {
         statusEl.textContent = on ? 'This frame is now enrolled in the beta channel.' : 'Beta enrollment switched off \u2014 normal colors.';
+        if (r && r.rebootScheduled) statusEl.textContent += ' The frame will reboot now.';
         repaintBeta(); // colors/section locks follow immediately
       })
       .catch((e) => { betaEl.checked = !on; toast('Could not change beta enrollment: ' + e.message, true); })
@@ -891,7 +892,10 @@ function applyDesignMarks(marks) {
     const on = lockToggleEl.checked;
     lockToggleEl.disabled = true;
     api('/api/system/inputs/toggle?admin=true', { method: 'POST', body: JSON.stringify({ enabled: on }) })
-      .then(() => refreshInputLock()) // status strip shows the new state
+      .then((r) => {
+        refreshInputLock(); // status strip shows the new state
+        if (r && r.rebootScheduled) toast('Built-in input lock changed \u2014 the frame will reboot now.', false);
+      })
       .catch((e) => { lockToggleEl.checked = !on; toast('Could not change the built-in input lock: ' + e.message, true); })
       .finally(() => { if (ADMIN_MODE) lockToggleEl.disabled = false; });
   });
